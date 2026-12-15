@@ -5,6 +5,7 @@ using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using GlyphPath = System.Windows.Shapes.Path;
@@ -91,12 +92,15 @@ public sealed class SettingsWindowTests
     }
 
     [STATestMethod]
-    public void SettingsExposeEnglishLabelsAndFourDisabledControls()
+    public void SettingsExposeEnglishLabelsAndTwoDisabledControls()
     {
         var dialog = new SettingsWindow();
         try
         {
             AssertSettingsContent(dialog);
+            Assert.IsTrue(dialog.ThemeControl.IsEnabled);
+            Assert.IsTrue(dialog.OpacityControl.IsEnabled);
+            Assert.IsTrue(dialog.TimeFormatControl.IsEnabled);
         }
         finally
         {
@@ -173,6 +177,87 @@ public sealed class SettingsWindowTests
     }
 
     [STATestMethod]
+    public void ThemeChangesOnlyClockGlyphs()
+    {
+        WithClock((clock, menu, _) =>
+        {
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "11:59", dialog =>
+            {
+                var theme = dialog.ThemeControl;
+                Assert.IsTrue(theme.IsEnabled, "Theme must be enabled.");
+                Assert.IsTrue(theme.IsVisible);
+                Assert.AreEqual(2, theme.Items.Count);
+                Assert.AreEqual("Light", ((ComboBoxItem)theme.Items[0]).Content as string);
+                Assert.AreEqual("Dark", ((ComboBoxItem)theme.Items[1]).Content as string);
+                Assert.AreEqual(0, theme.SelectedIndex);
+                AssertAppearance(clock, dialog, menu, false, 100);
+                Rect[] bounds = GlyphBounds(clock);
+                var menuBackground = menu.Background;
+                var menuForeground = menu.Foreground;
+
+                foreach (int index in new[] { 1, 0, 1 })
+                {
+                    theme.SelectedIndex = index;
+                    AssertAppearance(clock, dialog, menu, index == 1, 100);
+                    Assert.AreSame(menuBackground, menu.Background);
+                    Assert.AreSame(menuForeground, menu.Foreground);
+                    CollectionAssert.AreEqual(bounds, GlyphBounds(clock));
+                }
+            });
+
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, false, "11:59", dialog =>
+            {
+                Assert.AreEqual(1, dialog.ThemeControl.SelectedIndex);
+                AssertAppearance(clock, dialog, menu, true, 100);
+            });
+        });
+    }
+
+    [STATestMethod]
+    public void DigitOpacityRemainsIndependentOfThemeAndTicks()
+    {
+        WithClock((clock, menu, provider) =>
+        {
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "12:00", dialog =>
+            {
+                var slider = dialog.OpacityControl;
+                Assert.IsTrue(slider.IsEnabled, "Digit opacity must be enabled.");
+                Assert.IsTrue(slider.IsVisible);
+                Assert.AreEqual(20.0, slider.Minimum);
+                Assert.AreEqual(100.0, slider.Maximum);
+                Assert.AreEqual(5.0, slider.TickFrequency);
+                Assert.AreEqual(5.0, slider.SmallChange);
+                Assert.AreEqual(5.0, slider.LargeChange);
+                Assert.IsTrue(slider.IsSnapToTickEnabled);
+                AssertOpacity(clock, dialog, menu, false, 100);
+
+                slider.Value = 35;
+                AssertOpacity(clock, dialog, menu, false, 35);
+                dialog.ThemeControl.SelectedIndex = 1;
+                AssertOpacity(clock, dialog, menu, true, 35);
+                dialog.ThemeControl.SelectedIndex = 0;
+                AssertOpacity(clock, dialog, menu, false, 35);
+                dialog.ThemeControl.SelectedIndex = 1;
+                AssertOpacity(clock, dialog, menu, true, 35);
+
+                slider.Value = 20;
+                AssertOpacity(clock, dialog, menu, true, 20);
+                slider.Value = 100;
+                AssertOpacity(clock, dialog, menu, true, 100);
+                slider.Value = 36;
+                AssertOpacity(clock, dialog, menu, true, 35);
+                Assert.AreEqual("11:59", DisplayedTime(clock));
+                provider.UtcNow = provider.UtcNow.AddSeconds(1);
+            }, dialog => AssertOpacity(clock, dialog, menu, true, 35));
+
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, false, "12:00", dialog =>
+            {
+                AssertOpacity(clock, dialog, menu, true, 35);
+            });
+        });
+    }
+
+    [STATestMethod]
     public void SettingsMenuKeepsClockRunningAndRestoresCommandsAfterBothClosePaths()
     {
         var provider = new MutableTimeProvider(
@@ -224,8 +309,94 @@ public sealed class SettingsWindowTests
         }
     }
 
+    private static void WithClock(Action<MainWindow, ContextMenu, MutableTimeProvider> exercise)
+    {
+        var provider = new MutableTimeProvider(
+            new DateTimeOffset(2026, 12, 15, 11, 59, 59, TimeSpan.Zero), TimeZoneInfo.Utc);
+        var clock = new MainWindow(provider);
+        try
+        {
+            clock.Show();
+            clock.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+            ContextMenu? menu = clock.ContextMenu;
+            Assert.IsNotNull(menu);
+            exercise(clock, menu, provider);
+        }
+        finally
+        {
+            clock.Close();
+        }
+    }
+
+    private static T FindElement<T>(FrameworkElement root, string name) where T : FrameworkElement
+    {
+        var element = root.FindName(name) as T;
+        Assert.IsNotNull(element, $"Missing {typeof(T).Name} {name}.");
+        return element;
+    }
+
+    private static Rect[] GlyphBounds(MainWindow clock)
+    {
+        clock.UpdateLayout();
+        return CellNames.Select(name =>
+        {
+            var cell = FindElement<GlyphPath>(clock, name);
+            return cell.TransformToAncestor(clock).TransformBounds(cell.RenderedGeometry.Bounds);
+        }).ToArray();
+    }
+
+    private static void AssertAppearance(MainWindow clock, SettingsWindow dialog, ContextMenu menu,
+        bool dark, int percent)
+    {
+        var face = FindElement<Viewbox>(clock, "ClockFace");
+        var glyphs = FindElement<Grid>(clock, "ClockGlyphs");
+        Assert.IsTrue(face.IsAncestorOf(glyphs));
+        Assert.AreEqual(Stretch.Uniform, face.Stretch);
+        Assert.AreEqual(1.0, face.Opacity);
+        Assert.AreEqual(percent / 100.0, glyphs.Opacity, 0.000001);
+        Assert.AreEqual(CellNames.Length, glyphs.Children.Count);
+        Assert.IsNull(glyphs.Background);
+        Assert.AreEqual(1.0, clock.Opacity);
+        Assert.IsTrue(clock.Background is SolidColorBrush { Color.A: 0 });
+        Assert.AreEqual(1.0, dialog.Opacity);
+        Assert.AreEqual(1.0, menu.Opacity);
+        AssertBrush(dialog.Background, SystemColors.WindowColor, "Settings background");
+        AssertBrush(dialog.Foreground, SystemColors.WindowTextColor, "Settings foreground");
+
+        foreach (string name in CellNames)
+        {
+            var cell = FindElement<GlyphPath>(clock, name);
+            Assert.IsTrue(glyphs.Children.Contains(cell), name);
+            Assert.IsTrue(cell.IsVisible, name);
+            Assert.AreEqual(1.0, cell.Opacity, name);
+            Assert.IsTrue(cell.StrokeThickness > 0, name);
+            AssertBrush(cell.Fill, dark ? Colors.White : Colors.Black, $"{name} fill");
+            AssertBrush(cell.Stroke, dark ? Colors.Black : Colors.White, $"{name} stroke");
+        }
+    }
+
+    private static void AssertBrush(Brush? brush, Color expected, string description)
+    {
+        var solid = brush as SolidColorBrush;
+        Assert.IsNotNull(solid, description);
+        Assert.AreEqual(expected, solid.Color, description);
+        Assert.AreEqual(1.0, solid.Opacity, description);
+    }
+
+    private static void AssertOpacity(MainWindow clock, SettingsWindow dialog, ContextMenu menu,
+        bool dark, int percent)
+    {
+        var value = FindElement<TextBlock>(dialog, "OpacityValue");
+        Assert.IsTrue(value.IsVisible);
+        Assert.AreEqual($"{percent}%", value.Text);
+        Assert.AreEqual((double)percent, dialog.OpacityControl.Value);
+        Assert.AreEqual(dark ? 1 : 0, dialog.ThemeControl.SelectedIndex);
+        AssertAppearance(clock, dialog, menu, dark, percent);
+    }
+
     private static void ExerciseDialog(MainWindow clock, ContextMenu menu, MenuItem settings,
-        bool useCloseButton, string expectedTime, Action<SettingsWindow>? onOpen = null)
+        bool useCloseButton, string expectedTime, Action<SettingsWindow>? onOpen = null,
+        Action<SettingsWindow>? beforeClose = null)
     {
         SettingsWindow? dialog = null;
         ExceptionDispatchInfo? failure = null;
@@ -301,6 +472,7 @@ public sealed class SettingsWindowTests
                 }
 
                 poll.Stop();
+                beforeClose?.Invoke(dialog);
                 if (useCloseButton)
                 {
                     Button close = FindCloseButton(dialog);
@@ -339,6 +511,8 @@ public sealed class SettingsWindowTests
             Assert.AreSame(menu, clock.ContextMenu);
             Assert.IsTrue(menu.IsEnabled);
             Assert.IsTrue(settings.IsEnabled);
+            Assert.IsTrue(clock.ExitMenuItem.IsEnabled);
+            Assert.IsTrue(ContextMenuService.GetIsEnabled(clock));
             Assert.IsFalse(clock.OwnedWindows.OfType<SettingsWindow>().Any());
         }
         finally
@@ -351,7 +525,9 @@ public sealed class SettingsWindowTests
 
     private static void AssertSettingsContent(SettingsWindow dialog)
     {
-        string[] names = ["ThemeControl", "OpacityControl", "SizeControl", "TopmostControl"];
+        Assert.AreEqual(Visibility.Visible, dialog.ThemeControl.Visibility);
+        Assert.AreEqual(Visibility.Visible, dialog.OpacityControl.Visibility);
+        string[] names = ["SizeControl", "TopmostControl"];
         foreach (string name in names)
         {
             var control = dialog.FindName(name) as FrameworkElement;
