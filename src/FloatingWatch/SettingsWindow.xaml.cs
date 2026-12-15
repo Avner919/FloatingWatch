@@ -5,9 +5,59 @@ namespace FloatingWatch;
 
 public partial class SettingsWindow : Window
 {
-    public SettingsWindow()
+    public SettingsWindow() : this(null)
+    {
+    }
+
+    internal SettingsWindow(MainWindow? clock)
     {
         InitializeComponent();
+        ThemeControl.SelectedIndex = clock?.UseDarkTheme == true ? 1 : 0;
+        ThemeControl.SelectionChanged += (_, _) =>
+        {
+            if (ThemeControl.SelectedIndex is 0 or 1)
+            {
+                clock?.SetTheme(ThemeControl.SelectedIndex == 1);
+            }
+        };
+
+        int initialPercent = clock?.DigitOpacityPercent ?? 100;
+        OpacityControl.Value = initialPercent;
+        OpacityValue.Text = $"{initialPercent}%";
+        OpacityControl.ValueChanged += (_, args) =>
+        {
+            int percent = MainWindow.NormalizeDigitOpacity(args.NewValue);
+            if (args.NewValue != percent)
+            {
+                OpacityControl.Value = percent;
+                return;
+            }
+
+            OpacityValue.Text = $"{percent}%";
+            clock?.SetDigitOpacity(percent);
+        };
+
+        SizeControl.SelectedIndex = clock?.ClockSizeIndex ?? 0;
+        SizeControl.SelectionChanged += (_, _) =>
+        {
+            if (SizeControl.SelectedIndex is >= 0 and <= 2)
+            {
+                clock?.SetClockSize(SizeControl.SelectedIndex, this);
+            }
+        };
+
+        TopmostControl.IsChecked = clock?.Topmost ?? true;
+        TopmostControl.Checked += (_, _) => clock?.SetAlwaysOnTop(true);
+        TopmostControl.Unchecked += (_, _) => clock?.SetAlwaysOnTop(false);
+
+        TimeFormatControl.SelectedIndex = clock?.Use12Hour == true ? 1 : 0;
+        TimeFormatControl.SelectionChanged += (_, _) =>
+        {
+            if (TimeFormatControl.SelectedIndex is 0 or 1)
+            {
+                clock?.SetTimeFormat(TimeFormatControl.SelectedIndex == 1);
+            }
+        };
     }
 
     internal static Rect PlaceSettings(Rect clock, Rect work, double scale)
@@ -40,6 +90,9 @@ public partial class SettingsWindow : Window
 
         int selected = 0;
         double largestArea = 0;
+        double minimumWidth = Math.Min(width, Math.Min(work.Width, Math.Ceiling(160 * scale)));
+        double minimumHeight = Math.Min(Math.Ceiling(104 * scale), Math.Floor(work.Height / 4));
+        bool usableRegionFound = false;
         for (int i = 0; i < spaces.Length; i++)
         {
             Rect space = spaces[i];
@@ -49,9 +102,12 @@ public partial class SettingsWindow : Window
                 break;
             }
 
-            double area = space.Width * space.Height;
-            if (area > largestArea)
+            // Prefer a usable scroll viewport over a long, narrow strip.
+            bool usable = space.Width >= minimumWidth && space.Height >= minimumHeight;
+            double area = Math.Min(width, space.Width) * Math.Min(height, space.Height);
+            if ((usable && !usableRegionFound) || (usable == usableRegionFound && area > largestArea))
             {
+                usableRegionFound = usable;
                 largestArea = area;
                 selected = i;
             }

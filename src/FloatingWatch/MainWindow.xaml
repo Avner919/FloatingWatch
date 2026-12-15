@@ -20,18 +20,20 @@
         </Style>
     </Window.Resources>
 
-    <Grid Margin="6,0">
-        <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="38" />
-            <ColumnDefinition Width="38" />
-            <ColumnDefinition Width="16" />
-            <ColumnDefinition Width="38" />
-            <ColumnDefinition Width="38" />
-        </Grid.ColumnDefinitions>
-        <Path x:Name="Digit1" Grid.Column="0" />
-        <Path x:Name="Digit2" Grid.Column="1" />
-        <Path x:Name="Colon" Grid.Column="2" />
-        <Path x:Name="Digit3" Grid.Column="3" />
-        <Path x:Name="Digit4" Grid.Column="4" />
-    </Grid>
+    <Viewbox x:Name="ClockFace" Stretch="Uniform">
+        <Grid x:Name="ClockGlyphs" Width="168" Height="76" Margin="6,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="38" />
+                <ColumnDefinition Width="38" />
+                <ColumnDefinition Width="16" />
+                <ColumnDefinition Width="38" />
+                <ColumnDefinition Width="38" />
+            </Grid.ColumnDefinitions>
+            <Path x:Name="Digit1" Grid.Column="0" />
+            <Path x:Name="Digit2" Grid.Column="1" />
+            <Path x:Name="Colon" Grid.Column="2" />
+            <Path x:Name="Digit3" Grid.Column="3" />
+            <Path x:Name="Digit4" Grid.Column="4" />
+        </Grid>
+    </Viewbox>
 </Window>

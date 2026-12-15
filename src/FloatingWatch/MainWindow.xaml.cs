@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
@@ -18,6 +19,7 @@ public partial class MainWindow : Window
     private const double DigitWidth = 38;
     private const double ColonWidth = 16;
     private const double GlyphPadding = 2;
+    private const double DesignHeight = 76;
     private const double DesignEmSize = 100;
     private const int WM_POWERBROADCAST = 0x0218;
     private const int PBT_APMRESUMEAUTOMATIC = 0x0012;
@@ -34,8 +36,16 @@ public partial class MainWindow : Window
     private WindowInputHost? _inputHost;
     private string? _displayedTime;
 
+    private static readonly Size[] ClockSizes = [new(180, 76), new(270, 114), new(360, 152)];
+    internal int ClockSizeIndex { get; private set; }
+    internal Size RequestedClockSize => ClockSizes[ClockSizeIndex];
+    internal SettingsWindow? ActiveSettings { get; private set; }
+
     internal GlyphTypeface ClockTypeface { get; }
     internal bool IsSettingsOpen { get; private set; }
+    internal bool Use12Hour { get; private set; }
+    internal bool UseDarkTheme { get; private set; }
+    internal int DigitOpacityPercent { get; private set; } = 100;
     internal MenuItem SettingsMenuItem { get; }
     internal MenuItem ExitMenuItem { get; }
 
@@ -95,7 +105,8 @@ public partial class MainWindow : Window
         _inputHost = new WindowInputHost(this);
         _source.AddHook(WindowProc);
         IsVisibleChanged += OnVisibilityChanged;
-        _inputHost.Synchronize();
+        _inputHost.ApplyRequestedSize();
+        _inputHost.SynchronizeTopmost();
         RefreshTime();
         _timer.Start();
     }
@@ -139,7 +150,7 @@ public partial class MainWindow : Window
 
     internal void ShowSettings()
     {
-        if (IsSettingsOpen || _source is not { IsDisposed: false } source || _inputHost is null)
+        if (IsSettingsOpen || _source is not { IsDisposed: false } || _inputHost is null)
         {
             return;
         }
@@ -152,32 +163,22 @@ public partial class MainWindow : Window
             ContextMenuService.SetIsEnabled(this, false);
             _inputHost.SetEnabled(false);
 
-            Rect clock = WindowPlacement.GetBounds(source.Handle);
-            Rect work = WindowPlacement.GetWorkArea(clock);
-            double scale = WindowPlacement.GetScale(source.Handle);
-            Rect bounds = SettingsWindow.PlaceSettings(clock, work, scale);
-            var settings = new SettingsWindow
-            {
-                Owner = this,
-                Width = bounds.Width / scale,
-                Height = bounds.Height / scale,
-                Left = bounds.Left / scale,
-                Top = bounds.Top / scale
-            };
-            // Apply screen pixels directly once the dialog has an HWND. WPF's initial
-            // logical coordinates can use a different monitor's transform.
-            settings.SourceInitialized += (_, _) =>
-                WindowPlacement.SetBounds(new WindowInteropHelper(settings).Handle, bounds);
-            settings.Loaded += (_, _) =>
-                WindowPlacement.SetBounds(new WindowInteropHelper(settings).Handle, bounds);
+            var settings = new SettingsWindow(this) { Owner = this };
+            ActiveSettings = settings;
+            // Apply physical bounds again after WPF has adopted the target monitor's DPI.
+            settings.SourceInitialized += (_, _) => _inputHost?.PlaceSettings(settings);
+            settings.Loaded += (_, _) => _inputHost?.PlaceSettings(settings);
             settings.ShowDialog();
         }
         finally
         {
+            ActiveSettings = null;
             IsSettingsOpen = false;
             _inputHost?.SetEnabled(true);
             _clockMenu.IsEnabled = true;
             ContextMenuService.SetIsEnabled(this, true);
+            _inputHost?.SynchronizeTopmost();
+            _inputHost?.Synchronize();
         }
     }
 
@@ -219,9 +220,62 @@ public partial class MainWindow : Window
     [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
     private static extern int SetWindowLongW(nint hwnd, int index, int value);
 
+    internal void SetClockSize(int sizeIndex, SettingsWindow? settings)
+    {
+        if ((uint)sizeIndex >= (uint)ClockSizes.Length)
+        {
+            throw new ArgumentOutOfRangeException(nameof(sizeIndex));
+        }
+
+        ClockSizeIndex = sizeIndex;
+        if (_inputHost is null)
+        {
+            Width = RequestedClockSize.Width;
+            Height = RequestedClockSize.Height;
+            return;
+        }
+
+        _inputHost.ApplyRequestedSize();
+        if (settings is not null && settings != ActiveSettings)
+        {
+            _inputHost.PlaceSettings(settings);
+        }
+    }
+
+    internal void SetAlwaysOnTop(bool enabled)
+    {
+        Topmost = enabled;
+        _inputHost?.SynchronizeTopmost();
+    }
+
+    internal void SetTheme(bool useDarkTheme)
+    {
+        UseDarkTheme = useDarkTheme;
+        foreach (Path cell in _cells)
+        {
+            cell.Fill = useDarkTheme ? Brushes.White : Brushes.Black;
+            cell.Stroke = useDarkTheme ? Brushes.Black : Brushes.White;
+        }
+    }
+
+    internal static int NormalizeDigitOpacity(double percent) =>
+        (int)Math.Round(Math.Clamp(percent, 20.0, 100.0) / 5.0, MidpointRounding.AwayFromZero) * 5;
+
+    internal void SetDigitOpacity(int percent)
+    {
+        DigitOpacityPercent = NormalizeDigitOpacity(percent);
+        ClockGlyphs.Opacity = DigitOpacityPercent / 100.0;
+    }
+
+    internal void SetTimeFormat(bool use12Hour)
+    {
+        Use12Hour = use12Hour;
+        RefreshTime();
+    }
+
     internal void RefreshTime()
     {
-        string time = _clock.ReadLocalTime();
+        string time = _clock.ReadLocalTime(Use12Hour);
         if (time == _displayedTime)
         {
             return;
@@ -240,6 +294,7 @@ public partial class MainWindow : Window
         }
 
         _displayedTime = time;
+        AutomationProperties.SetName(this, $"FloatingWatch, {time}");
     }
 
     private Dictionary<char, Geometry> CreateGlyphs()
@@ -256,7 +311,7 @@ public partial class MainWindow : Window
             inkBounds.Union(outline.Bounds);
         }
 
-        double scaleY = (Height - 2 * GlyphPadding) / inkBounds.Height;
+        double scaleY = (DesignHeight - 2 * GlyphPadding) / inkBounds.Height;
         double baseline = GlyphPadding - inkBounds.Top * scaleY;
 
         foreach (var (character, outline) in glyphs)
