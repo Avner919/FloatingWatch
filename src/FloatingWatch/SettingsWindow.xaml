@@ -44,14 +44,14 @@
             </Grid>
             <TextBlock Grid.Row="3" Text="Size" VerticalAlignment="Center" />
             <ComboBox x:Name="SizeControl" Grid.Row="3" Grid.Column="1"
-                      AutomationProperties.Name="Size" IsEnabled="False" SelectedIndex="0"
-                      VerticalAlignment="Center">
+                      AutomationProperties.Name="Size" VerticalAlignment="Center">
                 <ComboBoxItem Content="180 × 76" />
+                <ComboBoxItem Content="270 × 114" />
+                <ComboBoxItem Content="360 × 152" />
             </ComboBox>
             <TextBlock Grid.Row="4" Text="Always on top" VerticalAlignment="Center" />
             <CheckBox x:Name="TopmostControl" Grid.Row="4" Grid.Column="1"
-                      AutomationProperties.Name="Always on top" IsEnabled="False"
-                      IsChecked="True" VerticalAlignment="Center" />
+                      AutomationProperties.Name="Always on top" VerticalAlignment="Center" />
             <TextBlock Grid.Row="5" Text="Time format" VerticalAlignment="Center" />
             <ComboBox x:Name="TimeFormatControl" Grid.Row="5" Grid.Column="1"
                       AutomationProperties.Name="Time format" VerticalAlignment="Center">

@@ -36,6 +36,11 @@ public partial class MainWindow : Window
     private WindowInputHost? _inputHost;
     private string? _displayedTime;
 
+    private static readonly Size[] ClockSizes = [new(180, 76), new(270, 114), new(360, 152)];
+    internal int ClockSizeIndex { get; private set; }
+    internal Size RequestedClockSize => ClockSizes[ClockSizeIndex];
+    internal SettingsWindow? ActiveSettings { get; private set; }
+
     internal GlyphTypeface ClockTypeface { get; }
     internal bool IsSettingsOpen { get; private set; }
     internal bool Use12Hour { get; private set; }
@@ -100,7 +105,8 @@ public partial class MainWindow : Window
         _inputHost = new WindowInputHost(this);
         _source.AddHook(WindowProc);
         IsVisibleChanged += OnVisibilityChanged;
-        _inputHost.Synchronize();
+        _inputHost.ApplyRequestedSize();
+        _inputHost.SynchronizeTopmost();
         RefreshTime();
         _timer.Start();
     }
@@ -144,7 +150,7 @@ public partial class MainWindow : Window
 
     internal void ShowSettings()
     {
-        if (IsSettingsOpen || _source is not { IsDisposed: false } source || _inputHost is null)
+        if (IsSettingsOpen || _source is not { IsDisposed: false } || _inputHost is null)
         {
             return;
         }
@@ -157,32 +163,22 @@ public partial class MainWindow : Window
             ContextMenuService.SetIsEnabled(this, false);
             _inputHost.SetEnabled(false);
 
-            Rect clock = WindowPlacement.GetBounds(source.Handle);
-            Rect work = WindowPlacement.GetWorkArea(clock);
-            double scale = WindowPlacement.GetScale(source.Handle);
-            Rect bounds = SettingsWindow.PlaceSettings(clock, work, scale);
-            var settings = new SettingsWindow(this)
-            {
-                Owner = this,
-                Width = bounds.Width / scale,
-                Height = bounds.Height / scale,
-                Left = bounds.Left / scale,
-                Top = bounds.Top / scale
-            };
-            // Apply screen pixels directly once the dialog has an HWND. WPF's initial
-            // logical coordinates can use a different monitor's transform.
-            settings.SourceInitialized += (_, _) =>
-                WindowPlacement.SetBounds(new WindowInteropHelper(settings).Handle, bounds);
-            settings.Loaded += (_, _) =>
-                WindowPlacement.SetBounds(new WindowInteropHelper(settings).Handle, bounds);
+            var settings = new SettingsWindow(this) { Owner = this };
+            ActiveSettings = settings;
+            // Apply physical bounds again after WPF has adopted the target monitor's DPI.
+            settings.SourceInitialized += (_, _) => _inputHost?.PlaceSettings(settings);
+            settings.Loaded += (_, _) => _inputHost?.PlaceSettings(settings);
             settings.ShowDialog();
         }
         finally
         {
+            ActiveSettings = null;
             IsSettingsOpen = false;
             _inputHost?.SetEnabled(true);
             _clockMenu.IsEnabled = true;
             ContextMenuService.SetIsEnabled(this, true);
+            _inputHost?.SynchronizeTopmost();
+            _inputHost?.Synchronize();
         }
     }
 
@@ -223,6 +219,34 @@ public partial class MainWindow : Window
 
     [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
     private static extern int SetWindowLongW(nint hwnd, int index, int value);
+
+    internal void SetClockSize(int sizeIndex, SettingsWindow? settings)
+    {
+        if ((uint)sizeIndex >= (uint)ClockSizes.Length)
+        {
+            throw new ArgumentOutOfRangeException(nameof(sizeIndex));
+        }
+
+        ClockSizeIndex = sizeIndex;
+        if (_inputHost is null)
+        {
+            Width = RequestedClockSize.Width;
+            Height = RequestedClockSize.Height;
+            return;
+        }
+
+        _inputHost.ApplyRequestedSize();
+        if (settings is not null && settings != ActiveSettings)
+        {
+            _inputHost.PlaceSettings(settings);
+        }
+    }
+
+    internal void SetAlwaysOnTop(bool enabled)
+    {
+        Topmost = enabled;
+        _inputHost?.SynchronizeTopmost();
+    }
 
     internal void SetTheme(bool useDarkTheme)
     {
