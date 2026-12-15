@@ -152,6 +152,47 @@ public sealed class ClockWindowTests
         }
     }
 
+    [STATestMethod]
+    public void OnResumeKeepsActiveClockPresentation()
+    {
+        var provider = new MutableTimeProvider(
+            new DateTimeOffset(2026, 12, 15, 17, 48, 12, TimeSpan.Zero),
+            TimeZoneInfo.CreateCustomTimeZone("TestUTC+03", TimeSpan.FromHours(3), "UTC+03", "UTC+03"));
+        var window = new MainWindow(provider);
+
+        try
+        {
+            GlyphPath[] cells = GetCells(window);
+            window.SetTimeFormat(use12Hour: true);
+            window.SetDigitOpacity(35);
+            window.SetTheme(useDarkTheme: true);
+            AssertDisplayedTime(cells, "08:48");
+
+            provider.UtcNow = provider.UtcNow.AddMinutes(17);
+            window.OnResume();
+
+            AssertDisplayedTime(cells, "09:05");
+            Assert.IsTrue(window.Use12Hour);
+            Assert.IsTrue(window.UseDarkTheme);
+            Assert.AreEqual(35, window.DigitOpacityPercent);
+            var glyphs = window.FindName("ClockGlyphs") as UIElement;
+            Assert.IsNotNull(glyphs);
+            Assert.AreEqual(0.35, glyphs.Opacity, 0.000001);
+            Assert.AreEqual(1.0, window.Opacity);
+            foreach (GlyphPath cell in cells)
+            {
+                Assert.IsTrue(glyphs.IsAncestorOf(cell), cell.Name);
+                Assert.AreEqual(1.0, cell.Opacity, cell.Name);
+                Assert.IsTrue(cell.Fill is SolidColorBrush { Opacity: 1 } fill && fill.Color == Colors.White, cell.Name);
+                Assert.IsTrue(cell.Stroke is SolidColorBrush { Opacity: 1 } stroke && stroke.Color == Colors.Black, cell.Name);
+            }
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
     private static GlyphPath[] GetCells(MainWindow window)
     {
         return CellNames.Select(name =>
