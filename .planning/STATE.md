@@ -1,6 +1,13 @@
 ---
-gsd_state_version: '1.0'
+gsd_state_version: "1.0"
+current_phase: 1
+current_phase_name: Рабочие часы
 status: planning
+stopped_at: Phase 1 context gathered
+last_updated: "2026-12-15T06:04:44.437Z"
+last_activity: 2026-12-15
+last_activity_desc: Согласованы 17 решений этапа 1. Следующий шаг — планирование.
+state_head: 22b83a50d837653c90bf899e880b32f223591303
 progress:
   total_phases: 5
   completed_phases: 0
@@ -23,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-14)
 Phase: 1 of 5 (Рабочие часы)
 Plan: 0 of TBD in current phase
 Status: Ready to plan
-Last activity: 2026-12-14 — В этап 5 добавлен запрет второй копии часов. Всего 23 требования в пяти этапах MVP.
+Last activity: 2026-12-15 — Согласованы 17 решений этапа 1. Следующий шаг — планирование.
 
 Progress: [░░░░░░░░░░] 0%
 
@@ -72,6 +79,6 @@ Progress: [░░░░░░░░░░] 0%
 
 ## Session Continuity
 
-Last session: 2026-12-14 22:54
-Stopped at: Этап 5 обновлён. Следующий шаг — планирование этапа 1 «Рабочие часы».
-Resume file: None
+Last session: 2026-12-15T06:04:44.410Z
+Stopped at: Phase 1 context gathered
+Resume file: .planning/phases/01-rabochie-chasy/01-CONTEXT.md
