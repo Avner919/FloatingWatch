@@ -12,6 +12,8 @@ public sealed class ClockTime
         _timeProvider = timeProvider;
     }
 
-    public string ReadLocalTime() =>
-        _timeProvider.GetLocalNow().ToString("HH:mm", CultureInfo.InvariantCulture);
+    public string ReadLocalTime() => ReadLocalTime(use12Hour: false);
+
+    public string ReadLocalTime(bool use12Hour) =>
+        _timeProvider.GetLocalNow().ToString(use12Hour ? "hh:mm" : "HH:mm", CultureInfo.InvariantCulture);
 }
