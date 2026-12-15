@@ -11,7 +11,7 @@
     {
       "number": "2",
       "name": "Настройка часов на экране",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "number": "3",
@@ -34,5 +34,5 @@
     "label": "Advance to the next step",
     "reason": "Phase 2 of 5 · 20% · executing"
   },
-  "updated_at": "2026-12-15T12:36:13.440Z"
+  "updated_at": "2026-12-15T13:01:48.746Z"
 }
