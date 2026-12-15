@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shapes;
@@ -27,10 +29,15 @@ public partial class MainWindow : Window
     private readonly Dictionary<char, Geometry> _glyphs;
     private readonly Path[] _cells;
     private readonly DispatcherTimer _timer;
+    private readonly ContextMenu _clockMenu;
     private HwndSource? _source;
+    private WindowInputHost? _inputHost;
     private string? _displayedTime;
 
     internal GlyphTypeface ClockTypeface { get; }
+    internal bool IsSettingsOpen { get; private set; }
+    internal MenuItem SettingsMenuItem { get; }
+    internal MenuItem ExitMenuItem { get; }
 
     public MainWindow() : this(TimeProvider.System)
     {
@@ -53,6 +60,27 @@ public partial class MainWindow : Window
             Interval = TimeSpan.FromMilliseconds(250)
         };
         _timer.Tick += OnTimerTick;
+
+        SettingsMenuItem = new MenuItem { Name = nameof(SettingsMenuItem), Header = "Settings…" };
+        ExitMenuItem = new MenuItem { Name = nameof(ExitMenuItem), Header = "Exit" };
+        SettingsMenuItem.Click += (_, _) => ShowSettings();
+        ExitMenuItem.Click += (_, _) =>
+        {
+            if (!IsSettingsOpen)
+            {
+                Close();
+            }
+        };
+        _clockMenu = new ContextMenu
+        {
+            PlacementTarget = this,
+            Placement = PlacementMode.RelativePoint,
+            Items = { SettingsMenuItem, ExitMenuItem }
+        };
+        ContextMenu = _clockMenu;
+        RegisterName(nameof(SettingsMenuItem), SettingsMenuItem);
+        RegisterName(nameof(ExitMenuItem), ExitMenuItem);
+        ContextMenuOpening += (_, args) => args.Handled = IsSettingsOpen;
         RefreshTime();
     }
 
@@ -64,22 +92,93 @@ public partial class MainWindow : Window
         ApplyToolWindowStyle(hwnd);
         _source = HwndSource.FromHwnd(hwnd)
             ?? throw new InvalidOperationException("The clock window has no HWND source.");
+        _inputHost = new WindowInputHost(this);
         _source.AddHook(WindowProc);
+        IsVisibleChanged += OnVisibilityChanged;
+        _inputHost.Synchronize();
         RefreshTime();
         _timer.Start();
+    }
+
+    private void OnVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        _inputHost?.Synchronize();
     }
 
     protected override void OnClosed(EventArgs e)
     {
         _timer.Stop();
         _timer.Tick -= OnTimerTick;
+        IsVisibleChanged -= OnVisibilityChanged;
+        _clockMenu.IsOpen = false;
         if (_source is { IsDisposed: false })
         {
             _source.RemoveHook(WindowProc);
         }
 
         _source = null;
+        _inputHost?.Dispose();
+        _inputHost = null;
         base.OnClosed(e);
+    }
+
+    internal void OpenClockMenu(Point screenPoint)
+    {
+        if (IsSettingsOpen || !IsVisible || _clockMenu.IsOpen || _source is null)
+        {
+            return;
+        }
+
+        Point local = PointFromScreen(screenPoint);
+        _clockMenu.Placement = PlacementMode.RelativePoint;
+        _clockMenu.PlacementTarget = this;
+        _clockMenu.HorizontalOffset = local.X;
+        _clockMenu.VerticalOffset = local.Y;
+        _clockMenu.IsOpen = true;
+    }
+
+    internal void ShowSettings()
+    {
+        if (IsSettingsOpen || _source is not { IsDisposed: false } source || _inputHost is null)
+        {
+            return;
+        }
+
+        IsSettingsOpen = true;
+        try
+        {
+            _clockMenu.IsOpen = false;
+            _clockMenu.IsEnabled = false;
+            ContextMenuService.SetIsEnabled(this, false);
+            _inputHost.SetEnabled(false);
+
+            Rect clock = WindowPlacement.GetBounds(source.Handle);
+            Rect work = WindowPlacement.GetWorkArea(clock);
+            double scale = WindowPlacement.GetScale(source.Handle);
+            Rect bounds = SettingsWindow.PlaceSettings(clock, work, scale);
+            var settings = new SettingsWindow
+            {
+                Owner = this,
+                Width = bounds.Width / scale,
+                Height = bounds.Height / scale,
+                Left = bounds.Left / scale,
+                Top = bounds.Top / scale
+            };
+            // Apply screen pixels directly once the dialog has an HWND. WPF's initial
+            // logical coordinates can use a different monitor's transform.
+            settings.SourceInitialized += (_, _) =>
+                WindowPlacement.SetBounds(new WindowInteropHelper(settings).Handle, bounds);
+            settings.Loaded += (_, _) =>
+                WindowPlacement.SetBounds(new WindowInteropHelper(settings).Handle, bounds);
+            settings.ShowDialog();
+        }
+        finally
+        {
+            IsSettingsOpen = false;
+            _inputHost?.SetEnabled(true);
+            _clockMenu.IsEnabled = true;
+            ContextMenuService.SetIsEnabled(this, true);
+        }
     }
 
     private void OnTimerTick(object? sender, EventArgs e) => RefreshTime();
@@ -90,10 +189,10 @@ public partial class MainWindow : Window
     {
         if (message == WM_POWERBROADCAST && wParam == PBT_APMRESUMEAUTOMATIC)
         {
-            // HwndSource dispatches the hook on the window's UI thread.
             Dispatcher.Invoke(OnResume);
         }
 
+        _inputHost?.ProcessClockMessage(hwnd, message, wParam, ref handled);
         return 0;
     }
 
@@ -157,7 +256,6 @@ public partial class MainWindow : Window
             inkBounds.Union(outline.Bounds);
         }
 
-        // Measure the entire alphabet once so the baseline stays fixed across time changes.
         double scaleY = (Height - 2 * GlyphPadding) / inkBounds.Height;
         double baseline = GlyphPadding - inkBounds.Top * scaleY;
 
