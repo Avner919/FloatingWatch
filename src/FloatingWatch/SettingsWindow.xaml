@@ -22,8 +22,6 @@
                 <RowDefinition Height="28" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
-            <TextBlock Grid.ColumnSpan="2" Text="These settings are unavailable in this release."
-                       TextWrapping="Wrap" MaxWidth="274" HorizontalAlignment="Left" Margin="0,0,0,6" />
             <TextBlock Grid.Row="1" Text="Theme" VerticalAlignment="Center" />
             <ComboBox x:Name="ThemeControl" Grid.Row="1" Grid.Column="1"
                       AutomationProperties.Name="Theme" IsEnabled="False" SelectedIndex="0"
@@ -47,10 +45,9 @@
                       IsChecked="True" VerticalAlignment="Center" />
             <TextBlock Grid.Row="5" Text="Time format" VerticalAlignment="Center" />
             <ComboBox x:Name="TimeFormatControl" Grid.Row="5" Grid.Column="1"
-                      AutomationProperties.Name="Time format" IsEnabled="False" SelectedIndex="0"
-                      VerticalAlignment="Center">
-                <ComboBoxItem Content="HH:mm" />
-                <ComboBoxItem Content="hh:mm" />
+                      AutomationProperties.Name="Time format" VerticalAlignment="Center">
+                <ComboBoxItem Content="24-hour (21:05)" />
+                <ComboBoxItem Content="12-hour (09:05)" />
             </ComboBox>
             <Button x:Name="CloseButton" Grid.Row="6" Grid.ColumnSpan="2" Content="Close"
                     HorizontalAlignment="Right" MinWidth="78" Padding="12,3" Margin="0,7,0,0"

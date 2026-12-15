@@ -5,9 +5,21 @@ namespace FloatingWatch;
 
 public partial class SettingsWindow : Window
 {
-    public SettingsWindow()
+    public SettingsWindow() : this(null)
+    {
+    }
+
+    internal SettingsWindow(MainWindow? clock)
     {
         InitializeComponent();
+        TimeFormatControl.SelectedIndex = clock?.Use12Hour == true ? 1 : 0;
+        TimeFormatControl.SelectionChanged += (_, _) =>
+        {
+            if (TimeFormatControl.SelectedIndex is 0 or 1)
+            {
+                clock?.SetTimeFormat(TimeFormatControl.SelectedIndex == 1);
+            }
+        };
     }
 
     internal static Rect PlaceSettings(Rect clock, Rect work, double scale)

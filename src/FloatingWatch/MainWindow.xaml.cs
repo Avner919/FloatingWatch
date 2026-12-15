@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
@@ -36,6 +37,7 @@ public partial class MainWindow : Window
 
     internal GlyphTypeface ClockTypeface { get; }
     internal bool IsSettingsOpen { get; private set; }
+    internal bool Use12Hour { get; private set; }
     internal MenuItem SettingsMenuItem { get; }
     internal MenuItem ExitMenuItem { get; }
 
@@ -156,7 +158,7 @@ public partial class MainWindow : Window
             Rect work = WindowPlacement.GetWorkArea(clock);
             double scale = WindowPlacement.GetScale(source.Handle);
             Rect bounds = SettingsWindow.PlaceSettings(clock, work, scale);
-            var settings = new SettingsWindow
+            var settings = new SettingsWindow(this)
             {
                 Owner = this,
                 Width = bounds.Width / scale,
@@ -219,9 +221,15 @@ public partial class MainWindow : Window
     [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
     private static extern int SetWindowLongW(nint hwnd, int index, int value);
 
+    internal void SetTimeFormat(bool use12Hour)
+    {
+        Use12Hour = use12Hour;
+        RefreshTime();
+    }
+
     internal void RefreshTime()
     {
-        string time = _clock.ReadLocalTime();
+        string time = _clock.ReadLocalTime(Use12Hour);
         if (time == _displayedTime)
         {
             return;
@@ -240,6 +248,7 @@ public partial class MainWindow : Window
         }
 
         _displayedTime = time;
+        AutomationProperties.SetName(this, $"FloatingWatch, {time}");
     }
 
     private Dictionary<char, Geometry> CreateGlyphs()
