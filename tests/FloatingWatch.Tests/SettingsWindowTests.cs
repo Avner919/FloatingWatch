@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -92,7 +93,7 @@ public sealed class SettingsWindowTests
     }
 
     [STATestMethod]
-    public void SettingsExposeEnglishLabelsAndTwoDisabledControls()
+    public void SettingsExposeEnglishLabelsAndFiveEnabledControls()
     {
         var dialog = new SettingsWindow();
         try
@@ -101,6 +102,8 @@ public sealed class SettingsWindowTests
             Assert.IsTrue(dialog.ThemeControl.IsEnabled);
             Assert.IsTrue(dialog.OpacityControl.IsEnabled);
             Assert.IsTrue(dialog.TimeFormatControl.IsEnabled);
+            Assert.AreEqual(0, dialog.SizeControl.SelectedIndex);
+            Assert.IsTrue(dialog.TopmostControl.IsChecked is true);
         }
         finally
         {
@@ -258,6 +261,109 @@ public sealed class SettingsWindowTests
     }
 
     [STATestMethod]
+    public void SizeChangesClockAndInputHostWhileSettingsIsOpen()
+    {
+        WithClock((clock, menu, provider) =>
+        {
+            nint visual = new WindowInteropHelper(clock).Handle;
+            nint host = InputHost(visual);
+            Rect initial = NativeBounds(visual);
+            Rect enlarged = Rect.Empty;
+            Rect[] cells = [];
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "08:08", dialog =>
+            {
+                var size = dialog.SizeControl;
+                Assert.IsTrue(size.IsVisible);
+                Assert.AreEqual(0, size.SelectedIndex);
+                string[] labels = ["180 × 76", "270 × 114", "360 × 152"];
+                Assert.AreEqual(labels.Length, size.Items.Count);
+                for (int i = 0; i < labels.Length; i++)
+                {
+                    Assert.AreEqual(labels[i], ((ComboBoxItem)size.Items[i]).Content as string);
+                }
+
+                AssertClockSize(clock, dialog, host, initial, 180, 76);
+                size.SelectedIndex = 1;
+                Rect medium = AssertClockSize(clock, dialog, host, initial, 270, 114);
+                size.SelectedIndex = 2;
+                enlarged = AssertClockSize(clock, dialog, host, medium, 360, 152);
+                cells = CellBounds(clock);
+                provider.UtcNow = new DateTimeOffset(2026, 12, 16, 8, 8, 0, TimeSpan.Zero);
+            }, dialog =>
+            {
+                Assert.AreEqual(2, dialog.SizeControl.SelectedIndex);
+                Assert.AreEqual(enlarged, AssertClockSize(clock, dialog, host, enlarged, 360, 152));
+                CollectionAssert.AreEqual(cells, CellBounds(clock));
+            });
+            Assert.AreEqual(enlarged, NativeBounds(visual));
+            Assert.AreEqual(enlarged, NativeBounds(host));
+
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, false, "08:08", dialog =>
+            {
+                Assert.AreEqual(2, dialog.SizeControl.SelectedIndex);
+                Assert.AreEqual(enlarged, NativeBounds(visual));
+                dialog.SizeControl.SelectedIndex = 0;
+                Rect restored = AssertClockSize(clock, dialog, host, enlarged, 180, 76);
+                Assert.AreEqual(initial.Size, restored.Size);
+            });
+            Assert.AreEqual(initial.Size, NativeBounds(visual).Size);
+            Assert.AreEqual(NativeBounds(visual), NativeBounds(host));
+        });
+    }
+
+    [STATestMethod]
+    public void AlwaysOnTopChangesBothWindowsAndSurvivesDialogClose()
+    {
+        WithClock((clock, menu, provider) =>
+        {
+            nint visual = new WindowInteropHelper(clock).Handle;
+            nint host = InputHost(visual);
+            AssertTopmost(clock, host, true);
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "01:00", dialog =>
+            {
+                Assert.IsTrue(dialog.TopmostControl.IsVisible);
+                Assert.IsTrue(dialog.TopmostControl.IsChecked is true);
+                dialog.ThemeControl.SelectedIndex = 1;
+                dialog.OpacityControl.Value = 35;
+                dialog.TimeFormatControl.SelectedIndex = 1;
+                dialog.SizeControl.SelectedIndex = 1;
+                Rect bounds = NativeBounds(visual);
+                foreach (bool enabled in new[] { false, true, false })
+                {
+                    dialog.TopmostControl.IsChecked = enabled;
+                    AssertTopmost(clock, host, enabled);
+                    Assert.AreEqual(bounds, NativeBounds(visual));
+                    Assert.AreEqual(bounds, NativeBounds(host));
+                    Assert.IsFalse(IsWindowEnabled(host));
+                    Assert.IsFalse(IsWindowEnabled(visual));
+                    Assert.IsTrue(IsWindowEnabled(new WindowInteropHelper(dialog).Handle));
+                }
+
+                provider.UtcNow = provider.UtcNow.AddHours(1).AddSeconds(1);
+            }, dialog =>
+            {
+                AssertTopmost(clock, host, false);
+                AssertOpacity(clock, dialog, menu, true, 35);
+                Assert.AreEqual(1, dialog.TimeFormatControl.SelectedIndex);
+                Assert.AreEqual(1, dialog.SizeControl.SelectedIndex);
+            });
+            AssertTopmost(clock, host, false);
+
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, false, "01:00", dialog =>
+            {
+                Assert.IsTrue(dialog.TopmostControl.IsChecked is false);
+                AssertTopmost(clock, host, false);
+                dialog.TopmostControl.IsChecked = true;
+                AssertTopmost(clock, host, true);
+                AssertOpacity(clock, dialog, menu, true, 35);
+                Assert.AreEqual(1, dialog.SizeControl.SelectedIndex);
+                Assert.AreEqual(1, dialog.TimeFormatControl.SelectedIndex);
+            });
+            AssertTopmost(clock, host, true);
+        });
+    }
+
+    [STATestMethod]
     public void SettingsMenuKeepsClockRunningAndRestoresCommandsAfterBothClosePaths()
     {
         var provider = new MutableTimeProvider(
@@ -292,9 +398,11 @@ public sealed class SettingsWindowTests
             });
             Assert.AreEqual("12:00", DisplayedTime(clock));
             Assert.IsFalse(closed);
+            AssertMenuRestored(clock, menu, settings, exit);
 
             ExerciseDialog(clock, menu, settings, false, "12:00");
             Assert.IsFalse(closed);
+            AssertMenuRestored(clock, menu, settings, exit);
             Assert.IsTrue(exit.IsEnabled);
             exit.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, exit));
             Assert.IsTrue(closed, "Exit must close the main window.");
@@ -306,6 +414,153 @@ public sealed class SettingsWindowTests
             {
                 clock.Close();
             }
+        }
+    }
+
+    private const uint GW_OWNER = 4;
+    private const int GWL_EXSTYLE = -20;
+    private const int WS_EX_TOPMOST = 0x00000008;
+    private const int WS_EX_TOOLWINDOW = 0x00000080;
+    private const int WS_EX_APPWINDOW = 0x00040000;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern nint GetWindow(nint hwnd, uint command);
+
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern bool GetWindowRect(nint hwnd, out NativeRect bounds);
+
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern int GetWindowLongW(nint hwnd, int index);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern bool IsWindowEnabled(nint hwnd);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern nint SendMessageW(nint hwnd, uint message, nint wParam, nint lParam);
+
+    private static nint InputHost(nint visual)
+    {
+        Assert.AreNotEqual(IntPtr.Zero, visual);
+        nint host = GetWindow(visual, GW_OWNER);
+        Assert.AreNotEqual(IntPtr.Zero, host, "The clock must have a native input owner.");
+        Assert.AreNotEqual(visual, host);
+        return host;
+    }
+
+    private static Rect NativeBounds(nint hwnd)
+    {
+        Assert.IsTrue(GetWindowRect(hwnd, out NativeRect bounds), $"GetWindowRect failed for HWND {hwnd}.");
+        Assert.IsTrue(bounds.Right > bounds.Left && bounds.Bottom > bounds.Top);
+        return new Rect(bounds.Left, bounds.Top, bounds.Right - bounds.Left, bounds.Bottom - bounds.Top);
+    }
+
+    private static Rect[] CellBounds(MainWindow clock) => CellNames.Select(name =>
+    {
+        var cell = FindElement<GlyphPath>(clock, name);
+        return cell.TransformToAncestor(clock).TransformBounds(new Rect(cell.RenderSize));
+    }).ToArray();
+
+    private static Rect AssertClockSize(MainWindow clock, SettingsWindow dialog, nint host,
+        Rect previous, double width, double height)
+    {
+        clock.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+        clock.UpdateLayout();
+        Assert.IsTrue(dialog.IsVisible);
+        Assert.IsTrue(ComponentDispatcher.IsThreadModal);
+        nint visual = new WindowInteropHelper(clock).Handle;
+        Assert.AreEqual(host, InputHost(visual));
+        Rect bounds = NativeBounds(visual);
+        Assert.AreEqual(bounds, NativeBounds(host));
+        Rect work = WindowPlacement.GetWorkArea(previous);
+        double dpi = VisualTreeHelper.GetDpi(clock).DpiScaleX;
+        double reserve = Math.Ceiling(8 * dpi) + Math.Min(Math.Ceiling(104 * dpi), Math.Floor(work.Height / 4));
+        double availableHeight = work.Height > 2 * reserve ? work.Height - 2 * reserve : work.Height;
+        double scale = Math.Min(dpi, Math.Min(work.Width / width, availableHeight / height));
+        Assert.AreEqual(width * scale, bounds.Width, 1.0, "Clock width in physical pixels");
+        Assert.AreEqual(height * scale, bounds.Height, 1.0, "Clock height in physical pixels");
+        Assert.IsTrue(work.Contains(bounds));
+        if (work.Contains(new Rect(previous.Location, bounds.Size)))
+        {
+            Assert.AreEqual(previous.Location, bounds.Location, "A fitting clock must keep its origin.");
+        }
+
+        Rect settings = NativeBounds(new WindowInteropHelper(dialog).Handle);
+        Assert.IsTrue(work.Contains(settings), "Settings must stay inside the work area.");
+        Assert.IsFalse(bounds.IntersectsWith(settings), "Settings must leave the clock visible.");
+        Assert.IsTrue(FindCloseButton(dialog).IsEnabled);
+        var viewport = new Rect(clock.RenderSize);
+        Assert.AreEqual(bounds.Width, viewport.Width * dpi, 1.0);
+        Assert.AreEqual(bounds.Height, viewport.Height * dpi, 1.0);
+        double expectedScale = Math.Min(viewport.Width / 180, viewport.Height / 76);
+        foreach (string name in CellNames)
+        {
+            var cell = FindElement<GlyphPath>(clock, name);
+            Assert.IsTrue(cell.IsVisible && cell.StrokeThickness > 0, name);
+            Assert.IsNotNull(cell.Stroke, name);
+            var pen = new Pen(cell.Stroke, cell.StrokeThickness) { LineJoin = cell.StrokeLineJoin };
+            Rect ink = cell.RenderedGeometry.GetRenderBounds(pen);
+            Assert.IsTrue(ink.Width > 0 && ink.Height > 0, name);
+            Rect rendered = cell.TransformToAncestor(clock).TransformBounds(ink);
+            Assert.IsTrue(viewport.Contains(rendered), $"{name} including its stroke must fit inside the clock.");
+            Assert.AreEqual(ink.Width * expectedScale, rendered.Width, 0.01, name);
+            Assert.AreEqual(ink.Height * expectedScale, rendered.Height, 0.01, name);
+        }
+
+        return bounds;
+    }
+
+    private static void AssertTopmost(MainWindow clock, nint host, bool expected)
+    {
+        nint visual = new WindowInteropHelper(clock).Handle;
+        Assert.AreEqual(host, InputHost(visual));
+        Assert.AreEqual(expected, clock.Topmost);
+        Assert.IsFalse(clock.ShowInTaskbar);
+        foreach (nint hwnd in new[] { visual, host })
+        {
+            int style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+            Assert.IsTrue((style & WS_EX_TOOLWINDOW) != 0, $"Missing tool window style on HWND {hwnd}.");
+            Assert.AreEqual(0, style & WS_EX_APPWINDOW);
+            Assert.AreEqual(expected, (style & WS_EX_TOPMOST) != 0, $"WS_EX_TOPMOST on HWND {hwnd}");
+        }
+    }
+
+    private static void AssertMenuRestored(MainWindow clock, ContextMenu menu, MenuItem settings, MenuItem exit)
+    {
+        const uint WM_RBUTTONDOWN = 0x0204;
+        const uint WM_RBUTTONUP = 0x0205;
+        nint visual = new WindowInteropHelper(clock).Handle;
+        nint host = InputHost(visual);
+        int openings = 0;
+        void CountOpening(object sender, RoutedEventArgs args) => openings++;
+        menu.Opened += CountOpening;
+        try
+        {
+            SendMessageW(host, WM_RBUTTONDOWN, 2, 0);
+            Assert.IsFalse(menu.IsOpen);
+            SendMessageW(host, WM_RBUTTONUP, 0, 0);
+            Assert.IsTrue(menu.IsOpen);
+            SendMessageW(visual, WM_RBUTTONUP, 0, 0);
+            Assert.AreEqual(1, openings);
+            Assert.AreSame(menu, clock.ContextMenu);
+            Assert.AreEqual(2, menu.Items.Count);
+            Assert.AreSame(settings, menu.Items[0]);
+            Assert.AreSame(exit, menu.Items[1]);
+            Assert.IsTrue(settings.IsEnabled && exit.IsEnabled);
+        }
+        finally
+        {
+            menu.Opened -= CountOpening;
+            menu.IsOpen = false;
+            clock.Dispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
         }
     }
 
@@ -398,6 +653,10 @@ public sealed class SettingsWindowTests
         bool useCloseButton, string expectedTime, Action<SettingsWindow>? onOpen = null,
         Action<SettingsWindow>? beforeClose = null)
     {
+        nint visual = new WindowInteropHelper(clock).Handle;
+        nint host = InputHost(visual);
+        Assert.IsTrue(IsWindowEnabled(visual));
+        Assert.IsTrue(IsWindowEnabled(host));
         SettingsWindow? dialog = null;
         ExceptionDispatchInfo? failure = null;
         bool observedModal = false;
@@ -452,6 +711,12 @@ public sealed class SettingsWindowTests
                 Assert.IsTrue(ComponentDispatcher.IsThreadModal);
                 Assert.IsTrue(clock.IsSettingsOpen);
                 Assert.AreSame(clock, dialog.Owner);
+                Assert.AreEqual(visual, GetWindow(new WindowInteropHelper(dialog).Handle, GW_OWNER));
+                Assert.AreEqual(host, InputHost(visual));
+                Assert.IsFalse(IsWindowEnabled(visual));
+                Assert.IsFalse(IsWindowEnabled(host));
+                Assert.IsFalse(menu.IsEnabled);
+                Assert.IsFalse(ContextMenuService.GetIsEnabled(clock));
                 Assert.IsFalse(menu.IsOpen);
                 Assert.IsTrue(clock.IsVisible);
 
@@ -508,6 +773,10 @@ public sealed class SettingsWindowTests
             Assert.IsFalse(clock.IsSettingsOpen);
             Assert.IsTrue(clock.IsEnabled);
             Assert.IsTrue(clock.IsVisible);
+            Assert.AreEqual(host, InputHost(visual));
+            Assert.IsTrue(IsWindowEnabled(visual));
+            Assert.IsTrue(IsWindowEnabled(host));
+            Assert.AreEqual(NativeBounds(visual), NativeBounds(host));
             Assert.AreSame(menu, clock.ContextMenu);
             Assert.IsTrue(menu.IsEnabled);
             Assert.IsTrue(settings.IsEnabled);
@@ -532,7 +801,7 @@ public sealed class SettingsWindowTests
         {
             var control = dialog.FindName(name) as FrameworkElement;
             Assert.IsNotNull(control, $"Missing {name}.");
-            Assert.IsFalse(control.IsEnabled, $"{name} must be disabled.");
+            Assert.IsTrue(control.IsEnabled, $"{name} must be enabled.");
             Assert.AreEqual(Visibility.Visible, control.Visibility, name);
         }
 
