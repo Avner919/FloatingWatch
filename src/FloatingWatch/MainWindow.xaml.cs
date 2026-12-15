@@ -19,6 +19,7 @@ public partial class MainWindow : Window
     private const double DigitWidth = 38;
     private const double ColonWidth = 16;
     private const double GlyphPadding = 2;
+    private const double DesignHeight = 76;
     private const double DesignEmSize = 100;
     private const int WM_POWERBROADCAST = 0x0218;
     private const int PBT_APMRESUMEAUTOMATIC = 0x0012;
@@ -38,6 +39,8 @@ public partial class MainWindow : Window
     internal GlyphTypeface ClockTypeface { get; }
     internal bool IsSettingsOpen { get; private set; }
     internal bool Use12Hour { get; private set; }
+    internal bool UseDarkTheme { get; private set; }
+    internal int DigitOpacityPercent { get; private set; } = 100;
     internal MenuItem SettingsMenuItem { get; }
     internal MenuItem ExitMenuItem { get; }
 
@@ -221,6 +224,25 @@ public partial class MainWindow : Window
     [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
     private static extern int SetWindowLongW(nint hwnd, int index, int value);
 
+    internal void SetTheme(bool useDarkTheme)
+    {
+        UseDarkTheme = useDarkTheme;
+        foreach (Path cell in _cells)
+        {
+            cell.Fill = useDarkTheme ? Brushes.White : Brushes.Black;
+            cell.Stroke = useDarkTheme ? Brushes.Black : Brushes.White;
+        }
+    }
+
+    internal static int NormalizeDigitOpacity(double percent) =>
+        (int)Math.Round(Math.Clamp(percent, 20.0, 100.0) / 5.0, MidpointRounding.AwayFromZero) * 5;
+
+    internal void SetDigitOpacity(int percent)
+    {
+        DigitOpacityPercent = NormalizeDigitOpacity(percent);
+        ClockGlyphs.Opacity = DigitOpacityPercent / 100.0;
+    }
+
     internal void SetTimeFormat(bool use12Hour)
     {
         Use12Hour = use12Hour;
@@ -265,7 +287,7 @@ public partial class MainWindow : Window
             inkBounds.Union(outline.Bounds);
         }
 
-        double scaleY = (Height - 2 * GlyphPadding) / inkBounds.Height;
+        double scaleY = (DesignHeight - 2 * GlyphPadding) / inkBounds.Height;
         double baseline = GlyphPadding - inkBounds.Top * scaleY;
 
         foreach (var (character, outline) in glyphs)

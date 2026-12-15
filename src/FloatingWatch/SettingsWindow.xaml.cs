@@ -12,6 +12,31 @@ public partial class SettingsWindow : Window
     internal SettingsWindow(MainWindow? clock)
     {
         InitializeComponent();
+        ThemeControl.SelectedIndex = clock?.UseDarkTheme == true ? 1 : 0;
+        ThemeControl.SelectionChanged += (_, _) =>
+        {
+            if (ThemeControl.SelectedIndex is 0 or 1)
+            {
+                clock?.SetTheme(ThemeControl.SelectedIndex == 1);
+            }
+        };
+
+        int initialPercent = clock?.DigitOpacityPercent ?? 100;
+        OpacityControl.Value = initialPercent;
+        OpacityValue.Text = $"{initialPercent}%";
+        OpacityControl.ValueChanged += (_, args) =>
+        {
+            int percent = MainWindow.NormalizeDigitOpacity(args.NewValue);
+            if (args.NewValue != percent)
+            {
+                OpacityControl.Value = percent;
+                return;
+            }
+
+            OpacityValue.Text = $"{percent}%";
+            clock?.SetDigitOpacity(percent);
+        };
+
         TimeFormatControl.SelectedIndex = clock?.Use12Hour == true ? 1 : 0;
         TimeFormatControl.SelectionChanged += (_, _) =>
         {
