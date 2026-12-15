@@ -6,7 +6,7 @@
     {
       "number": "1",
       "name": "Рабочие часы",
-      "status": "pending"
+      "status": "in_progress"
     },
     {
       "number": "2",
@@ -34,5 +34,5 @@
     "label": "Advance to the next step",
     "reason": "Phase 1 of 5 · 0% · executing"
   },
-  "updated_at": "2026-12-15T06:31:53.036Z"
+  "updated_at": "2026-12-15T06:57:44.230Z"
 }
