@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Windows;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -12,6 +13,8 @@ namespace FloatingWatch.Tests;
 [TestClass]
 public sealed class ClockWindowTests
 {
+    private static readonly string[] CellNames = ["Digit1", "Digit2", "Colon", "Digit3", "Digit4"];
+
     [STATestMethod]
     public void OpensWithProviderTime()
     {
@@ -26,15 +29,16 @@ public sealed class ClockWindowTests
             window.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
             Assert.IsTrue(window.IsLoaded);
             Assert.IsTrue(window.IsVisible);
+            Assert.IsTrue(window.Topmost);
+            Assert.IsFalse(window.ShowInTaskbar);
 
             const string expected = "07:05";
-            string[] names = ["Digit1", "Digit2", "Colon", "Digit3", "Digit4"];
+            GlyphPath[] cells = GetCells(window);
 
-            for (int i = 0; i < names.Length; i++)
+            for (int i = 0; i < cells.Length; i++)
             {
-                string name = names[i];
-                var path = window.FindName(name) as GlyphPath;
-                Assert.IsNotNull(path, $"Missing WPF Path {name}.");
+                string name = CellNames[i];
+                GlyphPath path = cells[i];
                 Assert.AreEqual(expected[i].ToString(), path.Tag as string, name);
                 Assert.IsTrue(path.IsVisible && path.Opacity > 0, $"{name} is hidden.");
                 Assert.IsTrue(path.ActualWidth > 0 && path.ActualHeight > 0, $"{name} has no layout area.");
@@ -61,6 +65,135 @@ public sealed class ClockWindowTests
         {
             window.Close();
         }
+    }
+
+    [STATestMethod]
+    [DataRow(11, "11:59", "12:00")]
+    [DataRow(23, "23:59", "00:00")]
+    public void RefreshesAcrossMinuteWithoutMovingCells(int hour, string before, string after)
+    {
+        var provider = new MutableTimeProvider(
+            new DateTimeOffset(2026, 12, 15, hour, 59, 59, TimeSpan.Zero),
+            TimeZoneInfo.Utc);
+        var window = new MainWindow(provider);
+
+        try
+        {
+            GlyphPath[] cells = GetCells(window);
+            AssertDisplayedTime(cells, before);
+            Rect[] initialBounds = GetCellBounds(window, cells);
+            Geometry[] initialGlyphs = cells.Select(cell => cell.Data).ToArray();
+
+            provider.UtcNow = provider.UtcNow.AddSeconds(1);
+            window.RefreshTime();
+
+            AssertDisplayedTime(cells, after);
+            Rect[] updatedBounds = GetCellBounds(window, cells);
+            for (int i = 0; i < cells.Length; i++)
+            {
+                Assert.AreEqual(initialBounds[i], updatedBounds[i], $"{CellNames[i]} moved or resized.");
+                if (before[i] != after[i])
+                {
+                    Assert.AreNotSame(initialGlyphs[i], cells[i].Data, $"{CellNames[i]} retained its previous glyph.");
+                }
+            }
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [STATestMethod]
+    public void RefreshesImmediatelyAfterProviderJump()
+    {
+        var provider = new MutableTimeProvider(
+            new DateTimeOffset(2026, 12, 15, 20, 48, 12, TimeSpan.Zero),
+            TimeZoneInfo.Utc);
+        var window = new MainWindow(provider);
+
+        try
+        {
+            GlyphPath[] cells = GetCells(window);
+            AssertDisplayedTime(cells, "20:48");
+
+            provider.UtcNow = provider.UtcNow.AddMinutes(17);
+            window.RefreshTime();
+
+            AssertDisplayedTime(cells, "21:05");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [STATestMethod]
+    public void OnResumeImmediatelyReadsCurrentLocalTime()
+    {
+        var provider = new MutableTimeProvider(
+            new DateTimeOffset(2026, 12, 15, 20, 52, 31, TimeSpan.Zero),
+            TimeZoneInfo.CreateCustomTimeZone("TestUTC+03", TimeSpan.FromHours(3), "UTC+03", "UTC+03"));
+        var window = new MainWindow(provider);
+
+        try
+        {
+            GlyphPath[] cells = GetCells(window);
+            AssertDisplayedTime(cells, "23:52");
+
+            provider.UtcNow = provider.UtcNow.AddMinutes(13);
+            window.OnResume();
+
+            AssertDisplayedTime(cells, "00:05");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    private static GlyphPath[] GetCells(MainWindow window)
+    {
+        return CellNames.Select(name =>
+        {
+            var path = window.FindName(name) as GlyphPath;
+            Assert.IsNotNull(path, $"Missing WPF Path {name}.");
+            return path;
+        }).ToArray();
+    }
+
+    private static void AssertDisplayedTime(GlyphPath[] cells, string expected)
+    {
+        Assert.AreEqual(expected, string.Concat(cells.Select(cell => cell.Tag as string)));
+        foreach (GlyphPath cell in cells)
+        {
+            Assert.IsNotNull(cell.Data, $"{cell.Name} has no glyph geometry.");
+            Assert.IsFalse(cell.Data.IsEmpty(), $"{cell.Name} has empty glyph geometry.");
+        }
+    }
+
+    private static Rect[] GetCellBounds(MainWindow window, GlyphPath[] cells)
+    {
+        var content = window.Content as FrameworkElement;
+        Assert.IsNotNull(content);
+        var size = new Size(window.Width, window.Height);
+        content.Measure(size);
+        content.Arrange(new Rect(size));
+        content.UpdateLayout();
+
+        var bounds = new Rect[cells.Length];
+        for (int i = 0; i < cells.Length; i++)
+        {
+            GlyphPath cell = cells[i];
+            Assert.IsTrue(cell.ActualWidth > 0 && cell.ActualHeight > 0, $"{cell.Name} has no layout area.");
+            bounds[i] = new Rect(cell.TranslatePoint(new Point(0, 0), content), cell.RenderSize);
+            if (i > 0)
+            {
+                Assert.IsTrue(bounds[i].Left > bounds[i - 1].Left, $"{cell.Name} is out of order.");
+            }
+        }
+
+        return bounds;
     }
 }
 
