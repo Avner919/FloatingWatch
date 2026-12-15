@@ -57,6 +57,44 @@ public sealed class WindowPlacementTests
     }
 
     [TestMethod]
+    [DataRow(180, 76, 1, 1920, 1040, 180, 76)]
+    [DataRow(270, 114, 1, 1920, 1040, 270, 114)]
+    [DataRow(360, 152, 1, 1920, 1040, 360, 152)]
+    [DataRow(180, 76, 2, 1920, 1040, 360, 152)]
+    [DataRow(270, 114, 2, 1920, 1040, 540, 228)]
+    [DataRow(360, 152, 2, 1920, 1040, 720, 304)]
+    [DataRow(360, 152, 1, 301, 800, 301, 127)]
+    [DataRow(360, 152, 2, 800, 600, 635, 268)]
+    public void FitsRequestedClockAndLeavesRoomForSettings(
+        int width, int height, int scale, int workWidth, int workHeight, int expectedWidth, int expectedHeight)
+    {
+        var requested = new Size(width, height);
+        var work = new Rect(-workWidth, -240, workWidth, workHeight);
+        Size pixels = WindowInputHost.FitClockSize(requested, work, scale);
+
+        Assert.AreEqual(new Size(expectedWidth, expectedHeight), pixels);
+        Assert.AreEqual(pixels.Width * requested.Height / requested.Width, pixels.Height, 1.0);
+
+        Point[] origins =
+        [
+            new(work.Left - 10, work.Top - 10),
+            new(work.Left + (work.Width - pixels.Width) / 2, work.Top + (work.Height - pixels.Height) / 2),
+            new(work.Right - 1, work.Bottom - 1)
+        ];
+        foreach (Point origin in origins)
+        {
+            Rect clock = WindowPlacement.ClampToWorkArea(new Rect(origin, pixels), work);
+            Assert.AreEqual(pixels, clock.Size);
+            Assert.IsTrue(work.Contains(clock), $"Clock {clock} exceeds {work}.");
+
+            Rect settings = SettingsWindow.PlaceSettings(clock, work, scale);
+            Assert.IsTrue(settings.Width > 0 && settings.Height > 0);
+            Assert.IsTrue(work.Contains(settings), $"Settings {settings} exceeds {work}.");
+            Assert.IsFalse(clock.IntersectsWith(settings), $"Clock {clock} overlaps Settings {settings}.");
+        }
+    }
+
+    [TestMethod]
     public void ClockStraddlingMonitorsClampsToSelectedWorkArea()
     {
         var left = new Rect(-1920, -120, 1920, 1040);
