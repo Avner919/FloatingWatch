@@ -91,7 +91,7 @@ public sealed class SettingsWindowTests
     }
 
     [STATestMethod]
-    public void SettingsExposeFiveDisabledControlsAndEnglishExplanation()
+    public void SettingsExposeEnglishLabelsAndFourDisabledControls()
     {
         var dialog = new SettingsWindow();
         try
@@ -101,6 +101,74 @@ public sealed class SettingsWindowTests
         finally
         {
             dialog.Close();
+        }
+    }
+
+    [STATestMethod]
+    public void TimeFormatChangesImmediatelyInSettings()
+    {
+        var provider = new MutableTimeProvider(
+            new DateTimeOffset(2026, 12, 15, 18, 5, 59, TimeSpan.Zero),
+            TimeZoneInfo.CreateCustomTimeZone("TestUTC+03", TimeSpan.FromHours(3), "UTC+03", "UTC+03"));
+        var clock = new MainWindow(provider);
+        try
+        {
+            clock.Show();
+            clock.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+            ContextMenu? menu = clock.ContextMenu;
+            Assert.IsNotNull(menu);
+            Assert.AreEqual("21:05", DisplayedTime(clock));
+
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "09:06", dialog =>
+            {
+                var format = dialog.TimeFormatControl;
+                Assert.IsTrue(format.IsEnabled, "Time format must be enabled.");
+                Assert.IsTrue(format.IsVisible);
+                Assert.AreEqual(0, format.SelectedIndex);
+                Assert.AreEqual(2, format.Items.Count);
+                Assert.AreEqual("24-hour (21:05)", ((ComboBoxItem)format.Items[0]).Content as string);
+                Assert.AreEqual("12-hour (09:05)", ((ComboBoxItem)format.Items[1]).Content as string);
+
+                // No dispatcher turn or provider change between selection and assertion.
+                format.SelectedIndex = 1;
+                Assert.AreEqual("09:05", DisplayedTime(clock));
+                format.SelectedIndex = 0;
+                Assert.AreEqual("21:05", DisplayedTime(clock));
+                format.SelectedIndex = 1;
+                Assert.AreEqual("09:05", DisplayedTime(clock));
+                provider.UtcNow = provider.UtcNow.AddSeconds(1);
+            });
+            Assert.AreEqual("09:06", DisplayedTime(clock));
+
+            provider.UtcNow = new DateTimeOffset(2026, 12, 15, 20, 59, 0, TimeSpan.Zero);
+            clock.OnResume();
+            Assert.AreEqual("11:59", DisplayedTime(clock));
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, false, "12:00", dialog =>
+            {
+                var format = dialog.TimeFormatControl;
+                Assert.AreEqual(1, format.SelectedIndex);
+                Assert.AreEqual("11:59", DisplayedTime(clock));
+                format.SelectedIndex = 0;
+                Assert.AreEqual("23:59", DisplayedTime(clock));
+
+                provider.UtcNow = provider.UtcNow.AddMinutes(1);
+                clock.OnResume();
+                Assert.AreEqual("00:00", DisplayedTime(clock));
+                format.SelectedIndex = 1;
+                Assert.AreEqual("12:00", DisplayedTime(clock));
+                format.SelectedIndex = 0;
+                Assert.AreEqual("00:00", DisplayedTime(clock));
+
+                provider.UtcNow = provider.UtcNow.AddHours(12);
+                clock.OnResume();
+                Assert.AreEqual("12:00", DisplayedTime(clock));
+                format.SelectedIndex = 1;
+                Assert.AreEqual("12:00", DisplayedTime(clock));
+            });
+        }
+        finally
+        {
+            clock.Close();
         }
     }
 
@@ -132,11 +200,15 @@ public sealed class SettingsWindowTests
             Assert.IsTrue(settings.IsEnabled);
             Assert.IsTrue(exit.IsEnabled);
 
-            ExerciseDialog(clock, menu, settings, provider, useCloseButton: true);
+            ExerciseDialog(clock, menu, settings, true, "12:00", _ =>
+            {
+                Assert.AreEqual("11:59", DisplayedTime(clock));
+                provider.UtcNow = provider.UtcNow.AddSeconds(1);
+            });
             Assert.AreEqual("12:00", DisplayedTime(clock));
             Assert.IsFalse(closed);
 
-            ExerciseDialog(clock, menu, settings, provider, useCloseButton: false);
+            ExerciseDialog(clock, menu, settings, false, "12:00");
             Assert.IsFalse(closed);
             Assert.IsTrue(exit.IsEnabled);
             exit.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, exit));
@@ -153,7 +225,7 @@ public sealed class SettingsWindowTests
     }
 
     private static void ExerciseDialog(MainWindow clock, ContextMenu menu, MenuItem settings,
-        MutableTimeProvider provider, bool useCloseButton)
+        bool useCloseButton, string expectedTime, Action<SettingsWindow>? onOpen = null)
     {
         SettingsWindow? dialog = null;
         ExceptionDispatchInfo? failure = null;
@@ -219,16 +291,11 @@ public sealed class SettingsWindowTests
                     clock.ShowSettings();
                     Assert.AreEqual(1, clock.OwnedWindows.OfType<SettingsWindow>().Count());
                     Assert.AreSame(dialog, clock.OwnedWindows.OfType<SettingsWindow>().Single());
-                    if (useCloseButton)
-                    {
-                        Assert.AreEqual("11:59", DisplayedTime(clock));
-                        provider.UtcNow = provider.UtcNow.AddSeconds(1);
-                        return;
-                    }
+                    onOpen?.Invoke(dialog);
                 }
 
                 // Let the production DispatcherTimer perform the refresh inside ShowDialog.
-                if (DisplayedTime(clock) != "12:00")
+                if (DisplayedTime(clock) != expectedTime)
                 {
                     return;
                 }
@@ -284,7 +351,7 @@ public sealed class SettingsWindowTests
 
     private static void AssertSettingsContent(SettingsWindow dialog)
     {
-        string[] names = ["ThemeControl", "OpacityControl", "SizeControl", "TopmostControl", "TimeFormatControl"];
+        string[] names = ["ThemeControl", "OpacityControl", "SizeControl", "TopmostControl"];
         foreach (string name in names)
         {
             var control = dialog.FindName(name) as FrameworkElement;
@@ -293,8 +360,8 @@ public sealed class SettingsWindowTests
             Assert.AreEqual(Visibility.Visible, control.Visibility, name);
         }
 
-        string[] labels = ["Theme", "Digit opacity", "Size", "Always on top", "Time format",
-            "These settings are unavailable in this release."];
+        Assert.AreEqual(Visibility.Visible, dialog.TimeFormatControl.Visibility);
+        string[] labels = ["Theme", "Digit opacity", "Size", "Always on top", "Time format"];
         string[] text = LogicalDescendants(dialog).Select(element => element switch
         {
             TextBlock block => block.Text,
