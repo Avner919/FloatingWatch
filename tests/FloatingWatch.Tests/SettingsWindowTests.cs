@@ -493,6 +493,9 @@ public sealed class SettingsWindowTests
         WithClock((clock, _, _) =>
         {
             WaitForSave(clock);
+            Assert.IsFalse(clock.HasSaveError);
+            Assert.IsFalse(clock.IsSaveNoticeVisible);
+            Assert.AreEqual(0, clock.SaveNoticeCount);
             Assert.AreEqual(dark, clock.UseDarkTheme);
             Assert.AreEqual(opacity, clock.DigitOpacityPercent);
             Assert.AreEqual(time, DisplayedTime(clock));
@@ -542,6 +545,330 @@ public sealed class SettingsWindowTests
         }, store, 21);
     }
 
+    [STATestMethod]
+    public void SettingsSaveRetriesLatestSnapshot()
+    {
+        using var profile = new TemporarySettingsProfile();
+        var store = new RecordingStore(profile.SettingsPath);
+        WithClock((clock, menu, provider) =>
+        {
+            WaitForSave(clock);
+            WatchSettings initial = store.Saves.Single();
+            store.FailNext();
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "21:59", dialog =>
+            {
+                dialog.ThemeControl.SelectedIndex = 1;
+                dialog.OpacityControl.Value = 60;
+            });
+            WaitForSave(clock);
+            Assert.AreEqual(2, store.Saves.Count);
+            Assert.AreEqual(initial with { Theme = "Dark", DigitOpacity = 60 }, store.Saves[1]);
+            Assert.AreEqual(initial, new SettingsStore(profile.SettingsPath).Load().Settings);
+            Assert.IsTrue(clock.HasSaveError);
+            Assert.IsTrue(clock.IsSaveNoticeVisible);
+            Assert.AreEqual(1, clock.SaveNoticeCount);
+            AssertMenuRestored(clock, menu, clock.SettingsMenuItem, clock.ExitMenuItem);
+
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, false, "10:00", dialog =>
+            {
+                AssertOpacity(clock, dialog, menu, true, 60);
+                dialog.OpacityControl.Value = 35;
+                dialog.TimeFormatControl.SelectedIndex = 1;
+                dialog.TopmostControl.IsChecked = false;
+                provider.UtcNow = provider.UtcNow.AddSeconds(1);
+            }, _ => Assert.AreEqual(2, store.Saves.Count));
+            WaitForSave(clock);
+            var latest = new WatchSettings("Dark", 35, "12-hour", false, initial.Placement);
+            Assert.AreEqual(3, store.Saves.Count);
+            Assert.AreEqual(latest, store.Saves[2]);
+            Assert.AreEqual(latest, new SettingsStore(profile.SettingsPath).Load().Settings);
+            Assert.IsFalse(clock.HasSaveError);
+            Assert.IsFalse(clock.IsSaveNoticeVisible);
+            Assert.AreEqual(1, clock.SaveNoticeCount);
+        }, store, 21);
+        Assert.AreEqual(3, store.Saves.Count);
+    }
+
+    [STATestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void ExitWaitsForSettingsWrite(bool newerChanges)
+    {
+        using var profile = new TemporarySettingsProfile();
+        var store = new RecordingStore(profile.SettingsPath);
+        WithClock((clock, menu, _) =>
+        {
+            WaitForSave(clock);
+            WatchSettings initial = store.Saves.Single();
+            var first = store.DelayNext();
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "21:59", dialog =>
+                dialog.ThemeControl.SelectedIndex = 1);
+            WaitUntil(clock, () => store.Saves.Count == 2, "First write did not start.");
+            WatchSettings older = initial with { Theme = "Dark" };
+            Assert.AreEqual(older, store.Saves[1]);
+            TaskCompletionSource? last = null;
+            if (newerChanges)
+            {
+                last = store.DelayNext();
+                ExerciseDialog(clock, menu, clock.SettingsMenuItem, false, "21:59", dialog =>
+                    dialog.OpacityControl.Value = 60);
+                ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "09:59", dialog =>
+                {
+                    dialog.OpacityControl.Value = 35;
+                    dialog.TimeFormatControl.SelectedIndex = 1;
+                    dialog.TopmostControl.IsChecked = false;
+                });
+            }
+
+            int closed = 0;
+            clock.Closed += (_, _) => closed++;
+            RequestExit(clock);
+            RequestExit(clock);
+            clock.Dispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
+            Assert.AreEqual(0, closed);
+            Assert.IsTrue(clock.IsVisible);
+            Assert.IsFalse(clock.PendingSave.IsCompleted);
+            Assert.AreEqual(2, store.Saves.Count);
+            Assert.AreEqual(initial, new SettingsStore(profile.SettingsPath).Load().Settings);
+            first.SetResult();
+            WatchSettings expected = older;
+            if (last is not null)
+            {
+                WaitUntil(clock, () => store.Saves.Count == 3, "Latest write did not start.");
+                Assert.AreEqual(older, new SettingsStore(profile.SettingsPath).Load().Settings);
+                expected = new WatchSettings("Dark", 35, "12-hour", false, initial.Placement);
+                Assert.AreEqual(expected, store.Saves[2]);
+                Assert.AreEqual(0, closed);
+                Assert.IsFalse(clock.PendingSave.IsCompleted);
+                last.SetResult();
+            }
+
+            WaitForSave(clock);
+            WaitUntil(clock, () => closed == 1, "Exit did not close the clock.");
+            Assert.IsFalse(clock.IsVisible);
+            Assert.AreEqual(newerChanges ? 3 : 2, store.Saves.Count);
+            Assert.AreEqual(expected, new SettingsStore(profile.SettingsPath).Load().Settings);
+            Assert.AreEqual(0, clock.SaveNoticeCount);
+        }, store, 21);
+    }
+
+    [STATestMethod]
+    public void CleanExitDoesNotRewriteSettings()
+    {
+        using var profile = new TemporarySettingsProfile();
+        WithClock((clock, _, _) => WaitForSave(clock), new SettingsStore(profile.SettingsPath));
+        var store = new RecordingStore(profile.SettingsPath);
+        WithClock((clock, _, _) =>
+        {
+            WaitForSave(clock);
+            bool closed = false;
+            clock.Closed += (_, _) => closed = true;
+            RequestExit(clock);
+            Assert.IsTrue(closed);
+            Assert.IsFalse(clock.IsVisible);
+        }, store);
+        Assert.AreEqual(0, store.Saves.Count);
+    }
+
+    [STATestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void ExitRetriesFailedWriteOnceWithoutAnotherNotice(bool failureBeforeExit)
+    {
+        using var profile = new TemporarySettingsProfile();
+        var store = new RecordingStore(profile.SettingsPath);
+        WithClock((clock, menu, _) =>
+        {
+            WaitForSave(clock);
+            WatchSettings initial = store.Saves.Single();
+            var first = store.DelayNext();
+            store.FailNext();
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "11:59", dialog =>
+                dialog.OpacityControl.Value = 35);
+            WaitUntil(clock, () => store.Saves.Count == 2, "Write did not start.");
+            if (failureBeforeExit)
+            {
+                first.SetException(new IOException("Write failed before Exit."));
+                WaitForSave(clock);
+                Assert.AreEqual(2, store.Saves.Count);
+                Assert.IsTrue(clock.HasSaveError);
+                Assert.AreEqual(1, clock.SaveNoticeCount);
+            }
+
+            bool closed = false;
+            clock.Closed += (_, _) => closed = true;
+            RequestExit(clock);
+            if (!failureBeforeExit)
+            {
+                Assert.IsFalse(closed);
+                first.SetException(new IOException("Write failed during Exit."));
+            }
+
+            WaitForSave(clock);
+            WaitUntil(clock, () => closed, "Exit did not finish after the final failure.");
+            Assert.AreEqual(3, store.Saves.Count);
+            Assert.AreEqual(initial with { DigitOpacity = 35 }, store.Saves[1]);
+            Assert.AreEqual(store.Saves[1], store.Saves[2]);
+            Assert.AreEqual(initial, new SettingsStore(profile.SettingsPath).Load().Settings);
+            Assert.AreEqual(failureBeforeExit ? 1 : 0, clock.SaveNoticeCount);
+            Assert.IsFalse(clock.IsSaveNoticeVisible);
+            Assert.IsFalse(clock.IsVisible);
+        }, store);
+    }
+
+    [STATestMethod]
+    public void SettingsSaveWarningFollowsFailureEpisode()
+    {
+        using var profile = new TemporarySettingsProfile();
+        var store = new RecordingStore(profile.SettingsPath);
+        WithClock((clock, menu, provider) =>
+        {
+            WaitForSave(clock);
+            var first = store.DelayNext();
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "09:59", dialog =>
+            {
+                Assert.IsFalse(FindElement<TextBlock>(dialog, "SaveWarning").IsVisible);
+                dialog.ThemeControl.SelectedIndex = 1;
+                dialog.OpacityControl.Value = 35;
+                dialog.TimeFormatControl.SelectedIndex = 1;
+                dialog.TopmostControl.IsChecked = false;
+            });
+            WaitUntil(clock, () => store.Saves.Count == 2, "Write did not start.");
+            nint active = GetActiveWindow();
+            first.SetException(new IOException("First failure."));
+            WaitForSave(clock);
+            Assert.AreEqual(active, GetActiveWindow());
+            Assert.IsTrue(clock.HasSaveError);
+            Assert.IsTrue(clock.IsSaveNoticeVisible);
+            Assert.AreEqual(1, clock.SaveNoticeCount);
+            var elapsed = Stopwatch.StartNew();
+            WaitUntil(clock, () => !clock.IsSaveNoticeVisible, "Notice did not expire.", 7);
+            Assert.IsTrue(elapsed.Elapsed >= TimeSpan.FromSeconds(4.5), "Notice disappeared too early.");
+            Assert.IsTrue(clock.HasSaveError);
+            Assert.AreEqual(2, store.Saves.Count);
+
+            store.FailNext();
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, false, "10:00", dialog =>
+            {
+                AssertSaveWarning(dialog);
+                provider.UtcNow = provider.UtcNow.AddSeconds(1);
+            });
+            WaitForSave(clock);
+            Assert.AreEqual(3, store.Saves.Count);
+            Assert.AreEqual(store.Saves[1], store.Saves[2]);
+            Assert.AreEqual(1, clock.SaveNoticeCount);
+            Assert.IsFalse(clock.IsSaveNoticeVisible);
+            Assert.IsTrue(clock.HasSaveError);
+            Assert.AreEqual("10:00", DisplayedTime(clock));
+
+            var retry = store.DelayNext();
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "10:00", dialog =>
+            {
+                AssertSaveWarning(dialog);
+                AssertOpacity(clock, dialog, menu, true, 35);
+                Assert.AreEqual(1, dialog.TimeFormatControl.SelectedIndex);
+                Assert.IsTrue(dialog.TopmostControl.IsChecked is false);
+            });
+            WaitUntil(clock, () => store.Saves.Count == 4, "Unchanged Settings did not retry.");
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, false, "10:00", beforeClose: dialog =>
+            {
+                AssertSaveWarning(dialog);
+                retry.SetResult();
+                WaitForSave(clock);
+                Assert.IsFalse(FindElement<TextBlock>(dialog, "SaveWarning").IsVisible);
+                Assert.IsFalse(clock.HasSaveError);
+                Assert.IsFalse(clock.IsSaveNoticeVisible);
+            });
+            WaitForSave(clock);
+            Assert.AreEqual(4, store.Saves.Count);
+            Assert.AreEqual(store.Saves[1], new SettingsStore(profile.SettingsPath).Load().Settings);
+
+            store.FailNext();
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "10:00", dialog =>
+                dialog.OpacityControl.Value = 55);
+            WaitForSave(clock);
+            Assert.IsTrue(clock.IsSaveNoticeVisible);
+            Assert.AreEqual(2, clock.SaveNoticeCount);
+            store.FailNext();
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, false, "10:00", AssertSaveWarning);
+            WaitForSave(clock);
+            Assert.AreEqual(6, store.Saves.Count);
+            Assert.IsTrue(clock.HasSaveError);
+            Assert.AreEqual(2, clock.SaveNoticeCount);
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "10:00", AssertSaveWarning);
+            WaitForSave(clock);
+            Assert.AreEqual(7, store.Saves.Count);
+            Assert.IsFalse(clock.HasSaveError);
+            Assert.IsFalse(clock.IsSaveNoticeVisible);
+            Assert.AreEqual(2, clock.SaveNoticeCount);
+        }, store, 21);
+    }
+
+    [STATestMethod]
+    public void FailedStartupRepairShowsOneNoticeAndRetriesOnClose()
+    {
+        using var profile = new TemporarySettingsProfile();
+        File.WriteAllText(profile.SettingsPath, "{");
+        var store = new RecordingStore(profile.SettingsPath);
+        store.FailNext();
+        WithClock((clock, menu, _) =>
+        {
+            WaitForSave(clock);
+            Assert.AreEqual(1, store.Saves.Count);
+            Assert.IsTrue(clock.HasSaveError);
+            Assert.IsTrue(clock.IsSaveNoticeVisible);
+            Assert.AreEqual(1, clock.SaveNoticeCount);
+            Assert.AreEqual("{", File.ReadAllText(profile.SettingsPath));
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "11:59", AssertSaveWarning);
+            WaitForSave(clock);
+            Assert.AreEqual(2, store.Saves.Count);
+            Assert.IsFalse(clock.HasSaveError);
+            Assert.IsFalse(clock.IsSaveNoticeVisible);
+            Assert.AreEqual(1, clock.SaveNoticeCount);
+            Assert.AreEqual(SettingsReadStatus.Valid, new SettingsStore(profile.SettingsPath).Load().Status);
+        }, store);
+    }
+
+    private static void AssertSaveWarning(SettingsWindow dialog)
+    {
+        var warning = FindElement<TextBlock>(dialog, "SaveWarning");
+        Assert.IsTrue(warning.IsVisible);
+        Assert.AreEqual("Settings couldn’t be saved. Changes are kept for this session.", warning.Text);
+    }
+
+    private static void RequestExit(MainWindow clock) =>
+        clock.ExitMenuItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, clock.ExitMenuItem));
+
+    private static void WaitUntil(MainWindow clock, Func<bool> condition, string message, int seconds = 5)
+    {
+        if (condition())
+        {
+            return;
+        }
+
+        var frame = new DispatcherFrame();
+        var elapsed = Stopwatch.StartNew();
+        var timer = new DispatcherTimer(DispatcherPriority.Background, clock.Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(20)
+        };
+        timer.Tick += (_, _) => frame.Continue = !condition() && elapsed.Elapsed < TimeSpan.FromSeconds(seconds);
+        try
+        {
+            timer.Start();
+            Dispatcher.PushFrame(frame);
+        }
+        finally
+        {
+            timer.Stop();
+        }
+
+        Assert.IsTrue(condition(), message);
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern nint GetActiveWindow();
+
     private static void AssertInitialPlacement(MainWindow clock, SettingsPlacement placement)
     {
         nint hwnd = new WindowInteropHelper(clock).Handle;
@@ -589,14 +916,39 @@ public sealed class SettingsWindowTests
     private sealed class RecordingStore(string path) : ISettingsStore
     {
         private readonly SettingsStore _store = new(path);
+        private readonly Queue<TaskCompletionSource> _steps = new();
+        private readonly List<TaskCompletionSource> _gates = [];
         internal List<WatchSettings> Saves { get; } = [];
 
         public SettingsLoadResult Load() => _store.Load();
 
-        public Task SaveAsync(WatchSettings settings)
+        internal TaskCompletionSource DelayNext()
+        {
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _steps.Enqueue(gate);
+            _gates.Add(gate);
+            return gate;
+        }
+
+        internal void FailNext() => DelayNext().SetException(new IOException("Simulated save failure."));
+
+        internal void ReleasePending()
+        {
+            foreach (var gate in _gates)
+            {
+                gate.TrySetResult();
+            }
+        }
+
+        public async Task SaveAsync(WatchSettings settings)
         {
             Saves.Add(settings);
-            return _store.SaveAsync(settings);
+            if (_steps.TryDequeue(out var gate))
+            {
+                await gate.Task.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+            }
+
+            await _store.SaveAsync(settings).ConfigureAwait(false);
         }
     }
 
@@ -753,6 +1105,8 @@ public sealed class SettingsWindowTests
         var provider = new MutableTimeProvider(
             new DateTimeOffset(2026, 12, 15, hour, 59, 59, TimeSpan.Zero), TimeZoneInfo.Utc);
         var clock = store is null ? new MainWindow(provider) : new MainWindow(provider, store);
+        bool closed = false;
+        clock.Closed += (_, _) => closed = true;
         try
         {
             clock.Show();
@@ -763,10 +1117,16 @@ public sealed class SettingsWindowTests
         }
         finally
         {
-            clock.Close();
+            (store as RecordingStore)?.ReleasePending();
+            if (!closed)
+            {
+                clock.Close();
+            }
+
             if (store is not null)
             {
                 WaitForSave(clock);
+                WaitUntil(clock, () => closed, "Clock did not close after saving.");
             }
         }
     }
