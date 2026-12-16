@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -35,6 +36,22 @@ public partial class MainWindow : Window
     private HwndSource? _source;
     private WindowInputHost? _inputHost;
     private string? _displayedTime;
+    private readonly ISettingsStore? _store;
+    private WatchSettings _committed = WatchSettings.Default;
+    private SettingsPlacement _initialPlacement = WatchSettings.Default.Placement;
+    private SettingsReadStatus _readStatus = SettingsReadStatus.Valid;
+    private Changes _dialogChanges;
+    private Changes _unsaved;
+    private bool _saveRequested;
+    private Point _lastLocation;
+
+    [Flags]
+    private enum Changes
+    {
+        None = 0, Theme = 1, Opacity = 2, Format = 4, Topmost = 8, Placement = 16
+    }
+
+    internal Task PendingSave { get; private set; } = Task.CompletedTask;
 
     private static readonly Size[] ClockSizes = [new(180, 76), new(270, 114), new(360, 152)];
     internal int ClockSizeIndex { get; private set; }
@@ -49,11 +66,27 @@ public partial class MainWindow : Window
     internal MenuItem SettingsMenuItem { get; }
     internal MenuItem ExitMenuItem { get; }
 
-    public MainWindow() : this(TimeProvider.System)
+    public MainWindow() : this(TimeProvider.System, CreateSettingsStore())
     {
     }
 
-    internal MainWindow(TimeProvider timeProvider)
+    private static ISettingsStore CreateSettingsStore()
+    {
+        string? appData = Environment.GetEnvironmentVariable("APPDATA");
+        if (string.IsNullOrWhiteSpace(appData) || !System.IO.Path.IsPathFullyQualified(appData))
+        {
+            appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData,
+                Environment.SpecialFolderOption.DoNotVerify);
+        }
+
+        return new SettingsStore(System.IO.Path.Combine(appData, "WinWatch", "settings.json"));
+    }
+
+    internal MainWindow(TimeProvider timeProvider) : this(timeProvider, null)
+    {
+    }
+
+    internal MainWindow(TimeProvider timeProvider, ISettingsStore? store)
     {
         ArgumentNullException.ThrowIfNull(timeProvider);
         InitializeComponent();
@@ -91,6 +124,15 @@ public partial class MainWindow : Window
         RegisterName(nameof(SettingsMenuItem), SettingsMenuItem);
         RegisterName(nameof(ExitMenuItem), ExitMenuItem);
         ContextMenuOpening += (_, args) => args.Handled = IsSettingsOpen;
+        _store = store;
+        if (store is not null)
+        {
+            SettingsLoadResult loaded = LoadSettings(store);
+            _readStatus = loaded.Status;
+            _committed = loaded.Settings;
+            ApplyPreferences(_committed);
+        }
+
         RefreshTime();
     }
 
@@ -107,8 +149,220 @@ public partial class MainWindow : Window
         IsVisibleChanged += OnVisibilityChanged;
         _inputHost.ApplyRequestedSize();
         _inputHost.SynchronizeTopmost();
+        if (_store is not null)
+        {
+            InitializePlacement(hwnd);
+        }
+
         RefreshTime();
         _timer.Start();
+    }
+
+    private static SettingsLoadResult LoadSettings(ISettingsStore store)
+    {
+        try
+        {
+            return store.Load();
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            return new(SettingsReadStatus.Unavailable, WatchSettings.Default);
+        }
+    }
+
+    private void ApplyPreferences(WatchSettings settings)
+    {
+        SetTheme(settings.Theme == "Dark");
+        SetDigitOpacity(settings.DigitOpacity);
+        SetTimeFormat(settings.TimeFormat == "12-hour");
+        SetAlwaysOnTop(settings.AlwaysOnTop);
+    }
+
+    private void InitializePlacement(nint hwnd)
+    {
+        try
+        {
+            Rect bounds = WindowPlacement.GetBounds(hwnd);
+            _initialPlacement = CapturePlacement(hwnd, bounds);
+            _lastLocation = bounds.Location;
+            _committed = CompletePlacement(_committed);
+            if (_readStatus is SettingsReadStatus.Missing or SettingsReadStatus.RepairRequired)
+            {
+                RequestSave();
+            }
+        }
+        catch (Win32Exception)
+        {
+            // Retry the measurement before writing an incomplete placement.
+        }
+    }
+
+    private WatchSettings CompletePlacement(WatchSettings settings)
+    {
+        SettingsPlacement p = settings.Placement;
+        return settings with
+        {
+            Placement = new SettingsPlacement(
+                p.MonitorId ?? _initialPlacement.MonitorId,
+                p.HorizontalEdge ?? _initialPlacement.HorizontalEdge,
+                p.VerticalEdge ?? _initialPlacement.VerticalEdge,
+                p.HorizontalOffsetDip ?? _initialPlacement.HorizontalOffsetDip,
+                p.VerticalOffsetDip ?? _initialPlacement.VerticalOffsetDip,
+                p.AnchorX ?? _initialPlacement.AnchorX,
+                p.AnchorY ?? _initialPlacement.AnchorY)
+        };
+    }
+
+    private static SettingsPlacement CapturePlacement(nint hwnd, Rect bounds)
+    {
+        nint monitor = MonitorFromWindow(hwnd, 2);
+        var info = new MonitorInfoEx { Size = Marshal.SizeOf<MonitorInfoEx>() };
+        if (monitor == 0 || !GetMonitorInfoW(monitor, ref info) || string.IsNullOrWhiteSpace(info.Device))
+        {
+            throw new Win32Exception(Marshal.GetLastPInvokeError());
+        }
+
+        double scale = WindowPlacement.GetScale(hwnd);
+        double left = bounds.Left - info.WorkLeft;
+        double right = info.WorkRight - bounds.Right;
+        double top = bounds.Top - info.WorkTop;
+        double bottom = info.WorkBottom - bounds.Bottom;
+        bool useRight = right <= left;
+        bool useTop = top <= bottom;
+        return new SettingsPlacement(info.Device, useRight ? "Right" : "Left", useTop ? "Top" : "Bottom",
+            Math.Max(0, Math.Min(left, right)) / scale, Math.Max(0, Math.Min(top, bottom)) / scale,
+            (int)(useRight ? bounds.Right : bounds.Left), (int)(useTop ? bounds.Top : bounds.Bottom));
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct MonitorInfoEx
+    {
+        public int Size;
+        public int Left, Top, Right, Bottom;
+        public int WorkLeft, WorkTop, WorkRight, WorkBottom;
+        public uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string? Device;
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern nint MonitorFromWindow(nint hwnd, uint flags);
+
+    [DllImport("user32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool GetMonitorInfoW(nint monitor, ref MonitorInfoEx info);
+
+    private void CheckPlacement(bool captureMove)
+    {
+        if (_store is null || _source is not { IsDisposed: false } source)
+        {
+            return;
+        }
+
+        try
+        {
+            Rect bounds = WindowPlacement.GetBounds(source.Handle);
+            if (_initialPlacement.MonitorId is null)
+            {
+                _initialPlacement = CapturePlacement(source.Handle, bounds);
+                _committed = CompletePlacement(_committed);
+            }
+            else if (captureMove && bounds.Location != _lastLocation)
+            {
+                _committed = _committed with { Placement = CapturePlacement(source.Handle, bounds) };
+                _unsaved |= Changes.Placement;
+            }
+
+            _lastLocation = bounds.Location;
+        }
+        catch (Win32Exception)
+        {
+            // Keep the last known placement while the display is unavailable.
+        }
+    }
+
+    private static WatchSettings Merge(WatchSettings disk, WatchSettings local, Changes changes) => new(
+        changes.HasFlag(Changes.Theme) ? local.Theme : disk.Theme,
+        changes.HasFlag(Changes.Opacity) ? local.DigitOpacity : disk.DigitOpacity,
+        changes.HasFlag(Changes.Format) ? local.TimeFormat : disk.TimeFormat,
+        changes.HasFlag(Changes.Topmost) ? local.AlwaysOnTop : disk.AlwaysOnTop,
+        changes.HasFlag(Changes.Placement) ? local.Placement : disk.Placement);
+
+    private void CommitPreferences()
+    {
+        if (_store is null)
+        {
+            return;
+        }
+
+        var live = new WatchSettings(UseDarkTheme ? "Dark" : "Light", DigitOpacityPercent,
+            Use12Hour ? "12-hour" : "24-hour", Topmost, _committed.Placement);
+        _committed = Merge(_committed, live, _dialogChanges);
+        _unsaved |= _dialogChanges;
+        _dialogChanges = Changes.None;
+        CheckPlacement(captureMove: false);
+        if (_unsaved != Changes.None || _readStatus != SettingsReadStatus.Valid || _saveRequested)
+        {
+            RequestSave();
+        }
+    }
+
+    private void RequestSave()
+    {
+        _saveRequested = true;
+        if (PendingSave.IsCompleted && _store is { } store)
+        {
+            // Run continuations on this window's dispatcher even in an STA test without a context.
+            PendingSave = Dispatcher.InvokeAsync<Task>(() => SavePendingAsync(store)).Task.Unwrap();
+        }
+    }
+
+    private async Task SavePendingAsync(ISettingsStore store)
+    {
+        while (_saveRequested && _initialPlacement.MonitorId is not null)
+        {
+            if (_readStatus == SettingsReadStatus.Unavailable)
+            {
+                // A live dialog owns its controls until ShowDialog returns.
+                if (IsSettingsOpen)
+                {
+                    return;
+                }
+
+                SettingsLoadResult loaded = LoadSettings(store);
+                if (loaded.Status == SettingsReadStatus.Unavailable)
+                {
+                    return;
+                }
+
+                _readStatus = loaded.Status;
+                _committed = Merge(CompletePlacement(loaded.Settings), _committed, _unsaved);
+                if (_source is { IsDisposed: false })
+                {
+                    ApplyPreferences(_committed);
+                }
+            }
+
+            _saveRequested = false;
+            if (_unsaved == Changes.None && _readStatus == SettingsReadStatus.Valid)
+            {
+                return;
+            }
+
+            WatchSettings snapshot = _committed;
+            Changes writing = _unsaved;
+            _unsaved = Changes.None;
+            try
+            {
+                await store.SaveAsync(snapshot);
+                _readStatus = SettingsReadStatus.Valid;
+            }
+            catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+            {
+                // Preserve newer choices and reload before retrying, including first-create collisions.
+                _unsaved |= writing;
+                _readStatus = SettingsReadStatus.Unavailable;
+            }
+        }
     }
 
     private void OnVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
@@ -162,6 +416,7 @@ public partial class MainWindow : Window
             _clockMenu.IsEnabled = false;
             ContextMenuService.SetIsEnabled(this, false);
             _inputHost.SetEnabled(false);
+            CheckPlacement(captureMove: true);
 
             var settings = new SettingsWindow(this) { Owner = this };
             ActiveSettings = settings;
@@ -169,6 +424,7 @@ public partial class MainWindow : Window
             settings.SourceInitialized += (_, _) => _inputHost?.PlaceSettings(settings);
             settings.Loaded += (_, _) => _inputHost?.PlaceSettings(settings);
             settings.ShowDialog();
+            CommitPreferences();
         }
         finally
         {
@@ -244,12 +500,22 @@ public partial class MainWindow : Window
 
     internal void SetAlwaysOnTop(bool enabled)
     {
+        if (IsSettingsOpen && Topmost != enabled)
+        {
+            _dialogChanges |= Changes.Topmost;
+        }
+
         Topmost = enabled;
         _inputHost?.SynchronizeTopmost();
     }
 
     internal void SetTheme(bool useDarkTheme)
     {
+        if (IsSettingsOpen && UseDarkTheme != useDarkTheme)
+        {
+            _dialogChanges |= Changes.Theme;
+        }
+
         UseDarkTheme = useDarkTheme;
         foreach (Path cell in _cells)
         {
@@ -263,12 +529,23 @@ public partial class MainWindow : Window
 
     internal void SetDigitOpacity(int percent)
     {
-        DigitOpacityPercent = NormalizeDigitOpacity(percent);
+        int normalized = NormalizeDigitOpacity(percent);
+        if (IsSettingsOpen && DigitOpacityPercent != normalized)
+        {
+            _dialogChanges |= Changes.Opacity;
+        }
+
+        DigitOpacityPercent = normalized;
         ClockGlyphs.Opacity = DigitOpacityPercent / 100.0;
     }
 
     internal void SetTimeFormat(bool use12Hour)
     {
+        if (IsSettingsOpen && Use12Hour != use12Hour)
+        {
+            _dialogChanges |= Changes.Format;
+        }
+
         Use12Hour = use12Hour;
         RefreshTime();
     }
