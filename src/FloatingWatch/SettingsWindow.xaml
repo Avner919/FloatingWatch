@@ -22,6 +22,10 @@
                 <RowDefinition Height="28" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
+            <TextBlock x:Name="SaveWarning" Grid.Row="0" Grid.ColumnSpan="2"
+                       Text="Settings couldn’t be saved. Changes are kept for this session."
+                       TextWrapping="Wrap" MaxWidth="260" HorizontalAlignment="Left"
+                       Margin="0,0,0,6" Visibility="Collapsed" />
             <TextBlock Grid.Row="1" Text="Theme" VerticalAlignment="Center" />
             <ComboBox x:Name="ThemeControl" Grid.Row="1" Grid.Column="1"
                       AutomationProperties.Name="Theme"

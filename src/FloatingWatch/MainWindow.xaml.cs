@@ -36,13 +36,18 @@ public partial class MainWindow : Window
     private HwndSource? _source;
     private WindowInputHost? _inputHost;
     private string? _displayedTime;
-    private readonly ISettingsStore? _store;
+    private readonly SettingsSaveCoordinator? _saves;
+    private SaveFailureNotice? _notice;
+    private Task? _exitTask;
+    private bool _exiting;
+    private bool _allowClose;
+    private long _version;
     private WatchSettings _committed = WatchSettings.Default;
     private SettingsPlacement _initialPlacement = WatchSettings.Default.Placement;
     private SettingsReadStatus _readStatus = SettingsReadStatus.Valid;
     private Changes _dialogChanges;
     private Changes _unsaved;
-    private bool _saveRequested;
+    private bool _applyAfterDialog;
     private Point _lastLocation;
 
     [Flags]
@@ -51,7 +56,11 @@ public partial class MainWindow : Window
         None = 0, Theme = 1, Opacity = 2, Format = 4, Topmost = 8, Placement = 16
     }
 
-    internal Task PendingSave { get; private set; } = Task.CompletedTask;
+    internal Task PendingSave => _exitTask ?? _saves?.PendingSave ?? Task.CompletedTask;
+    internal bool HasSaveError => _saves?.HasSaveError == true;
+    internal bool IsSaveNoticeVisible => _notice?.IsVisible == true;
+    internal int SaveNoticeCount { get; private set; }
+    internal event EventHandler? SaveErrorChanged;
 
     private static readonly Size[] ClockSizes = [new(180, 76), new(270, 114), new(360, 152)];
     internal int ClockSizeIndex { get; private set; }
@@ -109,7 +118,7 @@ public partial class MainWindow : Window
         SettingsMenuItem.Click += (_, _) => ShowSettings();
         ExitMenuItem.Click += (_, _) =>
         {
-            if (!IsSettingsOpen)
+            if (!IsSettingsOpen && !_exiting)
             {
                 Close();
             }
@@ -123,13 +132,15 @@ public partial class MainWindow : Window
         ContextMenu = _clockMenu;
         RegisterName(nameof(SettingsMenuItem), SettingsMenuItem);
         RegisterName(nameof(ExitMenuItem), ExitMenuItem);
-        ContextMenuOpening += (_, args) => args.Handled = IsSettingsOpen;
-        _store = store;
+        ContextMenuOpening += (_, args) => args.Handled = IsSettingsOpen || _exiting;
         if (store is not null)
         {
             SettingsLoadResult loaded = LoadSettings(store);
             _readStatus = loaded.Status;
             _committed = loaded.Settings;
+            _saves = new SettingsSaveCoordinator(Dispatcher, store, loaded.Status, MergeReloadedSettings);
+            _saves.SaveErrorChanged += OnSaveErrorChanged;
+            _saves.Saved += OnSaved;
             ApplyPreferences(_committed);
         }
 
@@ -149,7 +160,7 @@ public partial class MainWindow : Window
         IsVisibleChanged += OnVisibilityChanged;
         _inputHost.ApplyRequestedSize();
         _inputHost.SynchronizeTopmost();
-        if (_store is not null)
+        if (_saves is not null)
         {
             InitializePlacement(hwnd);
         }
@@ -186,6 +197,7 @@ public partial class MainWindow : Window
             _initialPlacement = CapturePlacement(hwnd, bounds);
             _lastLocation = bounds.Location;
             _committed = CompletePlacement(_committed);
+            _saves?.Initialize(_committed);
             if (_readStatus is SettingsReadStatus.Missing or SettingsReadStatus.RepairRequired)
             {
                 RequestSave();
@@ -253,7 +265,7 @@ public partial class MainWindow : Window
 
     private void CheckPlacement(bool captureMove)
     {
-        if (_store is null || _source is not { IsDisposed: false } source)
+        if (_saves is null || _source is not { IsDisposed: false } source)
         {
             return;
         }
@@ -265,6 +277,7 @@ public partial class MainWindow : Window
             {
                 _initialPlacement = CapturePlacement(source.Handle, bounds);
                 _committed = CompletePlacement(_committed);
+                _saves.Initialize(_committed);
             }
             else if (captureMove && bounds.Location != _lastLocation)
             {
@@ -289,7 +302,7 @@ public partial class MainWindow : Window
 
     private void CommitPreferences()
     {
-        if (_store is null)
+        if (_saves is null)
         {
             return;
         }
@@ -300,69 +313,140 @@ public partial class MainWindow : Window
         _unsaved |= _dialogChanges;
         _dialogChanges = Changes.None;
         CheckPlacement(captureMove: false);
-        if (_unsaved != Changes.None || _readStatus != SettingsReadStatus.Valid || _saveRequested)
-        {
-            RequestSave();
-        }
+        RequestSave();
     }
 
     private void RequestSave()
     {
-        _saveRequested = true;
-        if (PendingSave.IsCompleted && _store is { } store)
+        if (!_exiting && _initialPlacement.MonitorId is not null)
         {
-            // Run continuations on this window's dispatcher even in an STA test without a context.
-            PendingSave = Dispatcher.InvokeAsync<Task>(() => SavePendingAsync(store)).Task.Unwrap();
+            _saves?.RequestSave(_committed, ++_version, _unsaved != Changes.None);
         }
     }
 
-    private async Task SavePendingAsync(ISettingsStore store)
+    internal void SavePlacement()
     {
-        while (_saveRequested && _initialPlacement.MonitorId is not null)
+        if (_exiting || _saves is null)
         {
-            if (_readStatus == SettingsReadStatus.Unavailable)
-            {
-                // A live dialog owns its controls until ShowDialog returns.
-                if (IsSettingsOpen)
-                {
-                    return;
-                }
+            return;
+        }
 
-                SettingsLoadResult loaded = LoadSettings(store);
-                if (loaded.Status == SettingsReadStatus.Unavailable)
-                {
-                    return;
-                }
+        CheckPlacement(captureMove: true);
+        RequestSave();
+    }
 
-                _readStatus = loaded.Status;
-                _committed = Merge(CompletePlacement(loaded.Settings), _committed, _unsaved);
-                if (_source is { IsDisposed: false })
-                {
-                    ApplyPreferences(_committed);
-                }
-            }
+    private WatchSettings MergeReloadedSettings(SettingsLoadResult loaded, long version)
+    {
+        if (version != _version)
+        {
+            return _committed;
+        }
 
-            _saveRequested = false;
-            if (_unsaved == Changes.None && _readStatus == SettingsReadStatus.Valid)
-            {
-                return;
-            }
+        _readStatus = loaded.Status;
+        _committed = Merge(CompletePlacement(loaded.Settings), _committed, _unsaved);
+        if (IsSettingsOpen)
+        {
+            _applyAfterDialog = true;
+        }
+        else if (!_exiting && _source is { IsDisposed: false })
+        {
+            ApplyPreferences(_committed);
+        }
 
-            WatchSettings snapshot = _committed;
-            Changes writing = _unsaved;
+        return _committed;
+    }
+
+    private void OnSaved(long version)
+    {
+        _readStatus = SettingsReadStatus.Valid;
+        if (version == _version)
+        {
             _unsaved = Changes.None;
+        }
+    }
+
+    private void OnSaveErrorChanged(object? sender, EventArgs e)
+    {
+        SaveErrorChanged?.Invoke(this, EventArgs.Empty);
+        if (!HasSaveError || _exiting)
+        {
+            DismissNotice();
+            return;
+        }
+
+        if (_source is { IsDisposed: false } source)
+        {
             try
             {
-                await store.SaveAsync(snapshot);
-                _readStatus = SettingsReadStatus.Valid;
+                _notice = new SaveFailureNotice(this, source.Handle);
+                _notice.Show();
+                SaveNoticeCount++;
             }
-            catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+            catch (Win32Exception)
             {
-                // Preserve newer choices and reload before retrying, including first-create collisions.
-                _unsaved |= writing;
-                _readStatus = SettingsReadStatus.Unavailable;
+                // Settings still reports the error if the display becomes unavailable.
+                DismissNotice();
             }
         }
+    }
+
+    private void DismissNotice()
+    {
+        _notice?.Dismiss();
+        _notice = null;
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (_allowClose || e.Cancel || _saves is null)
+        {
+            return;
+        }
+
+        if (_exiting)
+        {
+            e.Cancel = true;
+            return;
+        }
+
+        _exiting = true;
+        DismissNotice();
+        _clockMenu.IsOpen = false;
+        _clockMenu.IsEnabled = false;
+        _inputHost?.SetEnabled(false);
+        if (ActiveSettings is { IsVisible: true } dialog)
+        {
+            dialog.Close();
+            CommitPreferences();
+        }
+
+        CheckPlacement(captureMove: true);
+        if (_initialPlacement.MonitorId is not null && _unsaved != Changes.None)
+        {
+            _saves.RequestSave(_committed, ++_version, true);
+        }
+
+        Task flush = _saves.FlushForExitAsync();
+        if (flush.IsCompletedSuccessfully)
+        {
+            _allowClose = true;
+            return;
+        }
+
+        e.Cancel = true;
+        _exitTask = Dispatcher.InvokeAsync<Task>(async () =>
+        {
+            try
+            {
+                await flush;
+            }
+            finally
+            {
+                _allowClose = true;
+                Close();
+            }
+        }).Task.Unwrap();
     }
 
     private void OnVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
@@ -372,6 +456,13 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        DismissNotice();
+        if (_saves is not null)
+        {
+            _saves.SaveErrorChanged -= OnSaveErrorChanged;
+            _saves.Saved -= OnSaved;
+        }
+
         _timer.Stop();
         _timer.Tick -= OnTimerTick;
         IsVisibleChanged -= OnVisibilityChanged;
@@ -389,7 +480,7 @@ public partial class MainWindow : Window
 
     internal void OpenClockMenu(Point screenPoint)
     {
-        if (IsSettingsOpen || !IsVisible || _clockMenu.IsOpen || _source is null)
+        if (_exiting || IsSettingsOpen || !IsVisible || _clockMenu.IsOpen || _source is null)
         {
             return;
         }
@@ -404,7 +495,7 @@ public partial class MainWindow : Window
 
     internal void ShowSettings()
     {
-        if (IsSettingsOpen || _source is not { IsDisposed: false } || _inputHost is null)
+        if (_exiting || IsSettingsOpen || _source is not { IsDisposed: false } || _inputHost is null)
         {
             return;
         }
@@ -424,15 +515,24 @@ public partial class MainWindow : Window
             settings.SourceInitialized += (_, _) => _inputHost?.PlaceSettings(settings);
             settings.Loaded += (_, _) => _inputHost?.PlaceSettings(settings);
             settings.ShowDialog();
-            CommitPreferences();
+            if (!_exiting)
+            {
+                CommitPreferences();
+            }
         }
         finally
         {
             ActiveSettings = null;
             IsSettingsOpen = false;
-            _inputHost?.SetEnabled(true);
-            _clockMenu.IsEnabled = true;
-            ContextMenuService.SetIsEnabled(this, true);
+            if (_applyAfterDialog && !_exiting)
+            {
+                _applyAfterDialog = false;
+                ApplyPreferences(_committed);
+            }
+
+            _inputHost?.SetEnabled(!_exiting);
+            _clockMenu.IsEnabled = !_exiting;
+            ContextMenuService.SetIsEnabled(this, !_exiting);
             _inputHost?.SynchronizeTopmost();
             _inputHost?.Synchronize();
         }
