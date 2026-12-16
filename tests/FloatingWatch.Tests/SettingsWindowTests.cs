@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -8,6 +11,7 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
+using FloatingWatch.Core;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using GlyphPath = System.Windows.Shapes.Path;
 
@@ -417,6 +421,185 @@ public sealed class SettingsWindowTests
         }
     }
 
+    [STATestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void SettingsPreferencesRoundTripAfterDialogClose(bool useCloseButton)
+    {
+        using var profile = new TemporarySettingsProfile();
+        var store = new RecordingStore(profile.SettingsPath);
+        WithClock((clock, menu, _) =>
+        {
+            WaitForSave(clock);
+            Assert.AreEqual("21:59", DisplayedTime(clock));
+            Assert.AreEqual(1, store.Saves.Count);
+            var initial = new SettingsStore(profile.SettingsPath).Load();
+            Assert.AreEqual(SettingsReadStatus.Valid, initial.Status);
+            Assert.AreEqual(WatchSettings.Default with { Placement = initial.Settings.Placement }, initial.Settings);
+            Assert.AreEqual(initial.Settings, store.Saves[0]);
+            AssertInitialPlacement(clock, initial.Settings.Placement);
+            byte[] original = File.ReadAllBytes(profile.SettingsPath);
+            nint host = InputHost(new WindowInteropHelper(clock).Handle);
+
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, useCloseButton, "09:59", dialog =>
+            {
+                dialog.ThemeControl.SelectedIndex = 1;
+                dialog.OpacityControl.Value = 35;
+                dialog.TimeFormatControl.SelectedIndex = 1;
+                dialog.TopmostControl.IsChecked = false;
+                dialog.SizeControl.SelectedIndex = 1;
+                AssertOpacity(clock, dialog, menu, true, 35);
+                Assert.AreEqual("09:59", DisplayedTime(clock));
+                AssertTopmost(clock, host, false);
+            }, _ =>
+            {
+                Assert.AreEqual(1, store.Saves.Count);
+                CollectionAssert.AreEqual(original, File.ReadAllBytes(profile.SettingsPath));
+            });
+
+            WaitForSave(clock);
+            Assert.AreEqual(2, store.Saves.Count);
+            var saved = new SettingsStore(profile.SettingsPath).Load();
+            Assert.AreEqual(SettingsReadStatus.Valid, saved.Status);
+            Assert.AreEqual(new WatchSettings("Dark", 35, "12-hour", false, saved.Settings.Placement), saved.Settings);
+            Assert.AreEqual(saved.Settings, store.Saves[1]);
+        }, store, 21);
+
+        WithClock((clock, menu, _) =>
+        {
+            WaitForSave(clock);
+            Assert.AreEqual("09:59", DisplayedTime(clock));
+            Assert.AreEqual(0, clock.ClockSizeIndex);
+            AssertTopmost(clock, InputHost(new WindowInteropHelper(clock).Handle), false);
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, useCloseButton, "09:59", dialog =>
+            {
+                AssertOpacity(clock, dialog, menu, true, 35);
+                Assert.AreEqual(1, dialog.TimeFormatControl.SelectedIndex);
+                Assert.IsTrue(dialog.TopmostControl.IsChecked is false);
+                Assert.AreEqual(0, dialog.SizeControl.SelectedIndex);
+            });
+            WaitForSave(clock);
+        }, new SettingsStore(profile.SettingsPath), 21);
+    }
+
+    [STATestMethod]
+    [DataRow("{", false, 100, "21:59", true)]
+    [DataRow("{\"theme\":\"Unknown\",\"digitOpacity\":33,\"timeFormat\":\"12-hour\",\"alwaysOnTop\":false,\"sizeIndex\":2}", false, 35, "09:59", false)]
+    [DataRow("{\"theme\":\"Dark\",\"digitOpacity\":10}", true, 100, "21:59", true)]
+    public void StartupRepairsSettingsBeforeExit(string json, bool dark, int opacity, string time, bool topmost)
+    {
+        using var profile = new TemporarySettingsProfile();
+        File.WriteAllText(profile.SettingsPath, json);
+        WithClock((clock, _, _) =>
+        {
+            WaitForSave(clock);
+            Assert.AreEqual(dark, clock.UseDarkTheme);
+            Assert.AreEqual(opacity, clock.DigitOpacityPercent);
+            Assert.AreEqual(time, DisplayedTime(clock));
+            Assert.AreEqual(topmost, clock.Topmost);
+            Assert.AreEqual(0, clock.ClockSizeIndex);
+            var repaired = new SettingsStore(profile.SettingsPath).Load();
+            Assert.AreEqual(SettingsReadStatus.Valid, repaired.Status);
+            Assert.AreEqual(new WatchSettings(dark ? "Dark" : "Light", opacity,
+                time == "09:59" ? "12-hour" : "24-hour", topmost, repaired.Settings.Placement), repaired.Settings);
+            AssertInitialPlacement(clock, repaired.Settings.Placement);
+            profile.AssertOnlySettingsFile();
+        }, new SettingsStore(profile.SettingsPath), 21);
+    }
+
+    [STATestMethod]
+    public void UnavailableAtStartupPreservesDiskPreferencesWhenUserChangesOpacity()
+    {
+        using var profile = new TemporarySettingsProfile();
+        File.WriteAllText(profile.SettingsPath,
+            """{"theme":"Dark","digitOpacity":60,"timeFormat":"12-hour","alwaysOnTop":false}""");
+        byte[] original = File.ReadAllBytes(profile.SettingsPath);
+        var store = new RecordingStore(profile.SettingsPath);
+        using var locked = File.Open(profile.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.None);
+        WithClock((clock, menu, _) =>
+        {
+            WaitForSave(clock);
+            Assert.AreEqual(0, store.Saves.Count);
+            Assert.AreEqual("21:59", DisplayedTime(clock));
+            Assert.IsFalse(clock.UseDarkTheme);
+            Assert.AreEqual(100, clock.DigitOpacityPercent);
+            Assert.IsTrue(clock.Topmost);
+            locked.Dispose();
+            CollectionAssert.AreEqual(original, File.ReadAllBytes(profile.SettingsPath));
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "21:59", dialog =>
+            {
+                dialog.OpacityControl.Value = 35;
+                Assert.AreEqual(35, clock.DigitOpacityPercent);
+            });
+            WaitForSave(clock);
+            var merged = new SettingsStore(profile.SettingsPath).Load();
+            Assert.AreEqual(SettingsReadStatus.Valid, merged.Status);
+            Assert.AreEqual(new WatchSettings("Dark", 35, "12-hour", false, merged.Settings.Placement), merged.Settings);
+            Assert.IsTrue(clock.UseDarkTheme);
+            Assert.AreEqual(35, clock.DigitOpacityPercent);
+            Assert.AreEqual("09:59", DisplayedTime(clock));
+            Assert.IsFalse(clock.Topmost);
+        }, store, 21);
+    }
+
+    private static void AssertInitialPlacement(MainWindow clock, SettingsPlacement placement)
+    {
+        nint hwnd = new WindowInteropHelper(clock).Handle;
+        Rect bounds = NativeBounds(hwnd);
+        Rect work = WindowPlacement.GetWorkArea(bounds);
+        double scale = WindowPlacement.GetScale(hwnd);
+        Assert.IsTrue(work.Contains(bounds));
+        Assert.IsFalse(string.IsNullOrWhiteSpace(placement.MonitorId));
+        Assert.IsTrue(placement.HorizontalEdge is "Left" or "Right");
+        Assert.IsTrue(placement.VerticalEdge is "Top" or "Bottom");
+        bool right = placement.HorizontalEdge == "Right";
+        bool top = placement.VerticalEdge == "Top";
+        Assert.AreEqual<int?>((int)(right ? bounds.Right : bounds.Left), placement.AnchorX);
+        Assert.AreEqual<int?>((int)(top ? bounds.Top : bounds.Bottom), placement.AnchorY);
+        double horizontal = right ? work.Right - bounds.Right : bounds.Left - work.Left;
+        double vertical = top ? bounds.Top - work.Top : work.Bottom - bounds.Bottom;
+        Assert.IsNotNull(placement.HorizontalOffsetDip);
+        Assert.IsNotNull(placement.VerticalOffsetDip);
+        Assert.AreEqual(horizontal / scale, placement.HorizontalOffsetDip.GetValueOrDefault(), 0.01);
+        Assert.AreEqual(vertical / scale, placement.VerticalOffsetDip.GetValueOrDefault(), 0.01);
+        if (work.Width >= bounds.Width + 48 * scale && work.Height >= bounds.Height + 48 * scale)
+        {
+            Assert.AreEqual(24 * scale, work.Right - bounds.Right, 1.0);
+            Assert.AreEqual(24 * scale, bounds.Top - work.Top, 1.0);
+        }
+    }
+
+    private static void WaitForSave(MainWindow clock)
+    {
+        var elapsed = Stopwatch.StartNew();
+        do
+        {
+            clock.Dispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
+            Task pending = clock.PendingSave;
+            if (pending.IsCompleted)
+            {
+                Assert.IsTrue(pending.IsCompletedSuccessfully, pending.Exception?.ToString() ?? "Save was cancelled.");
+                return;
+            }
+        } while (elapsed.Elapsed < TimeSpan.FromSeconds(5));
+
+        Assert.Fail("PendingSave did not finish within five seconds.");
+    }
+
+    private sealed class RecordingStore(string path) : ISettingsStore
+    {
+        private readonly SettingsStore _store = new(path);
+        internal List<WatchSettings> Saves { get; } = [];
+
+        public SettingsLoadResult Load() => _store.Load();
+
+        public Task SaveAsync(WatchSettings settings)
+        {
+            Saves.Add(settings);
+            return _store.SaveAsync(settings);
+        }
+    }
+
     private const uint GW_OWNER = 4;
     private const int GWL_EXSTYLE = -20;
     private const int WS_EX_TOPMOST = 0x00000008;
@@ -564,11 +747,12 @@ public sealed class SettingsWindowTests
         }
     }
 
-    private static void WithClock(Action<MainWindow, ContextMenu, MutableTimeProvider> exercise)
+    private static void WithClock(Action<MainWindow, ContextMenu, MutableTimeProvider> exercise,
+        ISettingsStore? store = null, int hour = 11)
     {
         var provider = new MutableTimeProvider(
-            new DateTimeOffset(2026, 12, 15, 11, 59, 59, TimeSpan.Zero), TimeZoneInfo.Utc);
-        var clock = new MainWindow(provider);
+            new DateTimeOffset(2026, 12, 15, hour, 59, 59, TimeSpan.Zero), TimeZoneInfo.Utc);
+        var clock = store is null ? new MainWindow(provider) : new MainWindow(provider, store);
         try
         {
             clock.Show();
@@ -580,6 +764,10 @@ public sealed class SettingsWindowTests
         finally
         {
             clock.Close();
+            if (store is not null)
+            {
+                WaitForSave(clock);
+            }
         }
     }
 
@@ -745,7 +933,8 @@ public sealed class SettingsWindowTests
                 }
                 else
                 {
-                    dialog.Close();
+                    const uint WM_CLOSE = 0x0010;
+                    SendMessageW(new WindowInteropHelper(dialog).Handle, WM_CLOSE, 0, 0);
                 }
 
                 finished = true;
