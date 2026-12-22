@@ -61,6 +61,26 @@ internal static class Program
         configPath ??= Path.Combine(Environment.CurrentDirectory, "watcher.json");
         WatcherConfiguration configuration = await WatcherConfiguration.LoadAsync(configPath).ConfigureAwait(false);
 
+        using var cancellation = new CancellationTokenSource();
+        ConsoleCancelEventHandler handler = (_, eventArgs) =>
+        {
+            eventArgs.Cancel = true;
+            cancellation.Cancel();
+        };
+        Console.CancelKeyPress += handler;
+        try
+        {
+            return await RunWatcherAsync(configuration, cancellation.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            Console.CancelKeyPress -= handler;
+        }
+    }
+
+    internal static async Task<int> RunWatcherAsync(WatcherConfiguration configuration,
+        CancellationToken cancellationToken, Action? beforeLock = null)
+    {
         string stateDirectory = configuration.StateDirectory;
         try
         {
@@ -74,24 +94,11 @@ internal static class Program
         var stateStore = new EpisodeStateStore(stateDirectory, configuration.Root);
         bool stateExisted = stateStore.Exists;
         EpisodeState initialState = stateStore.Load();
+        beforeLock?.Invoke();
         using WatcherProcessLock processLock = WatcherProcessLock.Acquire(stateDirectory);
         using var loop = new WatcherLoop(configuration, TimeProvider.System, stateStore, initialState, stateExisted);
-        using var cancellation = new CancellationTokenSource();
-        ConsoleCancelEventHandler handler = (_, eventArgs) =>
-        {
-            eventArgs.Cancel = true;
-            cancellation.Cancel();
-        };
-        Console.CancelKeyPress += handler;
-        try
-        {
-            await loop.RunAsync(cancellation.Token).ConfigureAwait(false);
-            return ExitOk;
-        }
-        finally
-        {
-            Console.CancelKeyPress -= handler;
-        }
+        await loop.RunAsync(cancellationToken).ConfigureAwait(false);
+        return ExitOk;
     }
 
     private static bool TryParseArguments(string[] args, out string? configPath)

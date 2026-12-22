@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Tasks;
 using FloatingWatch.Watcher;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -275,6 +277,95 @@ public sealed class WatcherEpisodeStateTests
     }
 
     [TestMethod]
+    public async Task LateSecondWatcherReadsTerminalStateOnlyAfterAcquiringLock()
+    {
+        using var scenario = new WatcherRepairScenario("state-lock-order", repairAction: "broken");
+        WatcherConfiguration configuration = await WatcherConfiguration.LoadAsync(
+            Path.Combine(scenario.Root, "watcher.json"));
+        using var firstCancel = new CancellationTokenSource();
+        using var secondCancel = new CancellationTokenSource();
+        using var secondAtLock = new ManualResetEventSlim(false);
+        using var releaseSecond = new ManualResetEventSlim(false);
+        Task<int>? second = null;
+        Task<int> first = Task.Run(() => Program.RunWatcherAsync(configuration, firstCancel.Token));
+        try
+        {
+            scenario.WaitFor(() => scenario.Events("watcher.started").Count >= 1, TimeSpan.FromSeconds(20),
+                "the first watcher did not start.");
+
+            second = Task.Run(() => Program.RunWatcherAsync(configuration, secondCancel.Token, () =>
+            {
+                secondAtLock.Set();
+                releaseSecond.Wait(TimeSpan.FromSeconds(60));
+            }));
+            Assert.IsTrue(secondAtLock.Wait(TimeSpan.FromSeconds(20)),
+                "the second watcher did not reach the point immediately before the lock.");
+
+            scenario.WriteSample("class Sample { public int Value = 12; }");
+            JsonElement closed = scenario.WaitForClosed(1);
+            Assert.AreEqual("repair-exhausted", closed.GetProperty("outcome").GetString());
+            Assert.AreEqual(1, closed.GetProperty("attemptsUsed").GetInt32());
+            Assert.AreEqual(1, scenario.ReadLines("repair-invocations.txt").Length,
+                "the first watcher must spend exactly one repair attempt.");
+
+            firstCancel.Cancel();
+            Assert.IsTrue(await CompletesWithin(first, TimeSpan.FromSeconds(20)),
+                "the first watcher did not stop after its terminal state was saved.");
+            Assert.AreEqual(0, await first);
+
+            byte[] stateBeforeSecond = File.ReadAllBytes(scenario.StatePath);
+            int openedBefore = scenario.Events("episode.opened").Count;
+            int completedBefore = scenario.Events("verification.completed").Count;
+            int repairsBefore = scenario.ReadLines("repair-invocations.txt").Length;
+            string[] markerBefore = scenario.ReadMarker();
+            int startedBefore = scenario.Events("watcher.started").Count;
+
+            releaseSecond.Set();
+            scenario.WaitFor(() => scenario.Events("watcher.started").Count > startedBefore,
+                TimeSpan.FromSeconds(20), "the late second watcher did not start after the lock was released.");
+
+            var watch = Stopwatch.StartNew();
+            while (watch.Elapsed < TimeSpan.FromMilliseconds(1000))
+            {
+                Assert.AreEqual(openedBefore, scenario.Events("episode.opened").Count,
+                    "the late second watcher must not open a new episode for the terminal snapshot.");
+                Assert.AreEqual(completedBefore, scenario.Events("verification.completed").Count,
+                    "the late second watcher must not rerun verification.");
+                Assert.AreEqual(repairsBefore, scenario.ReadLines("repair-invocations.txt").Length,
+                    "the late second watcher must not invoke the repair command again.");
+                Thread.Sleep(50);
+            }
+
+            CollectionAssert.AreEqual(stateBeforeSecond, File.ReadAllBytes(scenario.StatePath),
+                "the late second watcher must not rewrite state.json.");
+            CollectionAssert.AreEqual(markerBefore, scenario.ReadMarker(),
+                "the late second watcher must not run verification steps.");
+            using (JsonDocument state = JsonDocument.Parse(File.ReadAllBytes(scenario.StatePath)))
+            {
+                JsonElement episode = state.RootElement.GetProperty("episode");
+                Assert.AreEqual("repair-exhausted", episode.GetProperty("status").GetString());
+                Assert.AreEqual(1, episode.GetProperty("attemptsUsed").GetInt32());
+            }
+
+            secondCancel.Cancel();
+            Assert.IsTrue(await CompletesWithin(second, TimeSpan.FromSeconds(20)),
+                "the second watcher did not stop after cancellation.");
+            Assert.AreEqual(0, await second);
+        }
+        finally
+        {
+            releaseSecond.Set();
+            firstCancel.Cancel();
+            secondCancel.Cancel();
+            await BestEffortStop(first);
+            if (second is not null)
+            {
+                await BestEffortStop(second);
+            }
+        }
+    }
+
+    [TestMethod]
     public void SecondWatcherOnSameStateDirectoryExitsAndFirstKeepsRunning()
     {
         using var scenario = new WatcherRepairScenario("state-lock", repairAction: "fix");
@@ -435,6 +526,22 @@ public sealed class WatcherEpisodeStateTests
     {
         return text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
             .Count(line => line.Contains(value, StringComparison.Ordinal));
+    }
+
+    private static async Task<bool> CompletesWithin(Task task, TimeSpan timeout)
+    {
+        return await Task.WhenAny(task, Task.Delay(timeout)) == task;
+    }
+
+    private static async Task BestEffortStop(Task task)
+    {
+        try
+        {
+            await task.WaitAsync(TimeSpan.FromSeconds(20));
+        }
+        catch (Exception)
+        {
+        }
     }
 
     private static T AssertThrows<T>(Action action, string message) where T : Exception
