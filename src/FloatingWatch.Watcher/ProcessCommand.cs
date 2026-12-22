@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 
 namespace FloatingWatch.Watcher;
@@ -14,7 +15,8 @@ internal sealed record ProcessCommandResult(
 
 internal static class ProcessCommand
 {
-    public const int OutputTailLimit = 8192;
+    // 28 KiB of stdout + 28 KiB of stderr keeps both captured tails under 64 KiB per step.
+    public const int OutputTailLimit = 28672;
 
     public static async Task<ProcessCommandResult> RunAsync(
         string executable,
@@ -154,6 +156,88 @@ internal static class ProcessCommand
         catch (NotSupportedException)
         {
         }
+    }
+}
+
+internal sealed record MstestSummary(
+    bool HeaderFound,
+    string Status,
+    int? Total,
+    int? Failed,
+    int? Succeeded,
+    int? Skipped);
+
+internal static class TestRunSummaryParser
+{
+    public static MstestSummary Parse(string output)
+    {
+        string[] lines = output.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        int headerIndex = -1;
+        string status = "";
+        for (int index = 0; index < lines.Length; index++)
+        {
+            string trimmed = lines[index].Trim();
+            if (trimmed.StartsWith("Test run summary:", StringComparison.OrdinalIgnoreCase))
+            {
+                headerIndex = index;
+                status = trimmed["Test run summary:".Length..].Trim();
+            }
+        }
+
+        if (headerIndex < 0)
+        {
+            return new MstestSummary(false, "", null, null, null, null);
+        }
+
+        int? total = null;
+        int? failed = null;
+        int? succeeded = null;
+        int? skipped = null;
+        for (int index = headerIndex + 1; index < lines.Length; index++)
+        {
+            string trimmed = lines[index].Trim();
+            if (trimmed.Length == 0)
+            {
+                break;
+            }
+
+            int colon = trimmed.IndexOf(':');
+            if (colon <= 0)
+            {
+                break;
+            }
+
+            string key = trimmed[..colon].Trim();
+            if (!key.All(character => char.IsLetterOrDigit(character) || character is ' ' or '_' or '-'))
+            {
+                break;
+            }
+
+            string value = trimmed[(colon + 1)..].Trim();
+            if (key.Equals("total", StringComparison.OrdinalIgnoreCase))
+            {
+                total = ParseCount(value);
+            }
+            else if (key.Equals("failed", StringComparison.OrdinalIgnoreCase))
+            {
+                failed = ParseCount(value);
+            }
+            else if (key.Equals("succeeded", StringComparison.OrdinalIgnoreCase))
+            {
+                succeeded = ParseCount(value);
+            }
+            else if (key.Equals("skipped", StringComparison.OrdinalIgnoreCase))
+            {
+                skipped = ParseCount(value);
+            }
+        }
+
+        return new MstestSummary(true, status, total, failed, succeeded, skipped);
+    }
+
+    private static int? ParseCount(string value)
+    {
+        return int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int count) ? count : null;
     }
 }
 

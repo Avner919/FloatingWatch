@@ -359,8 +359,14 @@ public sealed class WatcherProcessTests
             WriteStub("build", "echo build>>marker.txt");
             WriteStub("test", gatedTest
                 ? "echo test>>marker.txt\r\n:wait\r\nif exist allow-test.flag goto ready\r\n" +
-                  "ping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n:ready"
-                : "echo test>>marker.txt\r\nif exist test-fail.flag exit /b 1");
+                  "ping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n:ready\r\n" +
+                  "echo Test run summary: Passed!\r\necho   total: 1\r\necho   failed: 0\r\n" +
+                  "echo   succeeded: 1\r\necho   skipped: 0\r\necho   duration: 1ms\r\nexit /b 0"
+                : "echo test>>marker.txt\r\nif exist test-fail.flag goto failed\r\n" +
+                  "echo Test run summary: Passed!\r\necho   total: 1\r\necho   failed: 0\r\n" +
+                  "echo   succeeded: 1\r\necho   skipped: 0\r\necho   duration: 1ms\r\nexit /b 0\r\n" +
+                  ":failed\r\necho Test run summary: Failed!\r\necho   total: 1\r\necho   failed: 1\r\n" +
+                  "echo   succeeded: 0\r\necho   skipped: 0\r\necho   duration: 1ms\r\nexit /b 1");
             WriteConfiguration();
         }
 

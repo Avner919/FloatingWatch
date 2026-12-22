@@ -478,7 +478,24 @@ internal sealed class RepairCoordinator
             AppendIndented(report, step.StandardErrorTail);
         }
 
-        return report.ToString();
+        const int maximumReportLength = 64 * 1024;
+        string full = report.ToString();
+        if (full.Length <= maximumReportLength)
+        {
+            return full;
+        }
+
+        int headerEnd = full.IndexOf("steps:", StringComparison.Ordinal);
+        headerEnd = headerEnd < 0 ? 0 : full.IndexOf('\n', headerEnd) + 1;
+        headerEnd = Math.Min(headerEnd, maximumReportLength);
+        const string marker = "...[output truncated]...\n";
+        if (headerEnd + marker.Length >= maximumReportLength)
+        {
+            return full[^maximumReportLength..];
+        }
+
+        int tailLength = maximumReportLength - headerEnd - marker.Length;
+        return string.Concat(full.AsSpan(0, headerEnd), marker, full.AsSpan(full.Length - tailLength));
     }
 
     private static void AppendIndented(StringBuilder builder, string text)

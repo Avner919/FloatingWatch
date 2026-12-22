@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using FloatingWatch.Watcher;
@@ -553,6 +554,7 @@ internal sealed class WatcherRepairScenario : IDisposable
     internal static readonly TimeSpan OutputTimeout = TimeSpan.FromSeconds(5);
 
     private readonly string _comspec;
+    private readonly int _stepTimeoutSeconds;
     private readonly List<string> _stdout = [];
     private readonly List<string> _stderr = [];
     private readonly object _outputGate = new();
@@ -565,9 +567,11 @@ internal sealed class WatcherRepairScenario : IDisposable
         bool repairEnabled = true,
         bool gitInitialize = true,
         int repairTimeoutSeconds = 30,
-        int debounceMilliseconds = 150)
+        int debounceMilliseconds = 150,
+        int stepTimeoutSeconds = 30)
     {
         _comspec = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe";
+        _stepTimeoutSeconds = stepTimeoutSeconds;
         Root = Path.Combine(Path.GetTempPath(), "FloatingWatch-WatcherRepairTests",
             name + "-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(Root, "src"));
@@ -589,7 +593,10 @@ internal sealed class WatcherRepairScenario : IDisposable
         WriteCmd(restore, ["@echo off", $"echo restore>>\"{MarkerPath}\"", "exit /b 0"]);
         WriteCmd(build, ["@echo off", $"echo build>>\"{MarkerPath}\"", "exit /b 0"]);
         WriteCmd(test, ["@echo off", $"echo test>>\"{MarkerPath}\"", "findstr /C:\"fixed\" \"src\\Sample.cs\" >nul",
-            "if errorlevel 1 exit /b 1", "exit /b 0"]);
+            "if errorlevel 1 goto failed", "echo Test run summary: Passed!", "echo   total: 1", "echo   failed: 0",
+            "echo   succeeded: 1", "echo   skipped: 0", "echo   duration: 1ms", "exit /b 0", ":failed",
+            "echo Test run summary: Failed!", "echo   total: 1", "echo   failed: 1", "echo   succeeded: 0",
+            "echo   skipped: 0", "echo   duration: 1ms", "exit /b 1"]);
 
         var repairLines = new List<string>
         {
@@ -650,7 +657,7 @@ internal sealed class WatcherRepairScenario : IDisposable
             {
                 ["solution"] = "FloatingWatch.slnx",
                 ["dotnetPath"] = null,
-                ["timeoutSeconds"] = 30,
+                ["timeoutSeconds"] = _stepTimeoutSeconds,
                 ["steps"] = new object[]
                 {
                     Step("restore", restore),
@@ -695,8 +702,41 @@ internal sealed class WatcherRepairScenario : IDisposable
             ["kind"] = kind,
             ["executable"] = _comspec,
             ["arguments"] = new[] { "/d", "/c", scriptPath },
-            ["timeoutSeconds"] = 30
+            ["timeoutSeconds"] = _stepTimeoutSeconds
         };
+    }
+
+    internal void ReplaceStub(string kind, params string[] lines)
+    {
+        WriteCmd(Path.Combine(Root, "stubs", kind + ".cmd"), lines);
+    }
+
+    internal string WriteFile(string relativePath, string content)
+    {
+        string fullPath = Path.Combine(Root, relativePath.Replace('/', Path.DirectorySeparatorChar));
+        string? directory = Path.GetDirectoryName(fullPath);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        WriteUtf8(fullPath, content);
+        return fullPath;
+    }
+
+    internal void OverrideStepExecutable(string kind, string executable)
+    {
+        string configPath = Path.Combine(Root, "watcher.json");
+        JsonNode root = JsonNode.Parse(File.ReadAllText(configPath))!;
+        foreach (JsonNode? step in root["verification"]!["steps"]!.AsArray())
+        {
+            if (string.Equals((string?)step!["kind"], kind, StringComparison.Ordinal))
+            {
+                step["executable"] = executable;
+            }
+        }
+
+        WriteUtf8(configPath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
     }
 
     internal void WriteSample(string content) => WriteUtf8(SamplePath, content);

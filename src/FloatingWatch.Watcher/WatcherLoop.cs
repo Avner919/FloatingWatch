@@ -327,7 +327,7 @@ internal sealed class WatcherLoop : IDisposable
     private async Task RunEpisodeBodyAsync(EpisodeRecord episode, string fingerprint, CancellationToken cancellationToken)
     {
         string episodeId = episode.Id;
-        VerificationRun initial = await RunVerificationAsync(_root, cancellationToken).ConfigureAwait(false);
+        VerificationRun initial = await RunVerificationAsync(_root, episodeId, cancellationToken).ConfigureAwait(false);
         WriteVerification("initial", episodeId, initial);
         if (initial.Passed)
         {
@@ -449,7 +449,7 @@ internal sealed class WatcherLoop : IDisposable
         VerificationRun retest;
         try
         {
-            retest = await RunVerificationAsync(retestDirectory, cancellationToken).ConfigureAwait(false);
+            retest = await RunVerificationAsync(retestDirectory, episodeId, cancellationToken).ConfigureAwait(false);
             WriteVerification("after-repair", episodeId, retest);
         }
         finally
@@ -481,17 +481,20 @@ internal sealed class WatcherLoop : IDisposable
         }
     }
 
-    private async Task<VerificationRun> RunVerificationAsync(string workingDirectory,
+    private async Task<VerificationRun> RunVerificationAsync(string workingDirectory, string episodeId,
         CancellationToken cancellationToken)
     {
         var results = new List<StepResult>();
         bool passed = true;
         string? failedStep = null;
+        string? failureKind = null;
         foreach (VerificationStep step in _configuration.Verification.Steps)
         {
-            StepResult result = await ExecuteStepAsync(step, workingDirectory, cancellationToken).ConfigureAwait(false);
-            results.Add(result);
-            if (!result.Started || result.TimedOut || result.ExitCode != 0)
+            ProcessCommandResult command = await ExecuteStepAsync(step, workingDirectory, episodeId, cancellationToken)
+                .ConfigureAwait(false);
+            results.Add(CreateStepResult(step.Kind, command));
+            failureKind = ClassifyFailure(step, command);
+            if (failureKind is not null)
             {
                 passed = false;
                 failedStep = step.Kind;
@@ -502,24 +505,95 @@ internal sealed class WatcherLoop : IDisposable
         if (results.Count == 0)
         {
             passed = false;
+            failureKind = "exit-code";
         }
 
-        return new VerificationRun(passed, failedStep, results);
+        return new VerificationRun(passed, failedStep, passed ? null : failureKind, results);
     }
 
-    private async Task<StepResult> ExecuteStepAsync(VerificationStep step, string workingDirectory,
-        CancellationToken cancellationToken)
+    private async Task<ProcessCommandResult> ExecuteStepAsync(VerificationStep step, string workingDirectory,
+        string episodeId, CancellationToken cancellationToken)
     {
         ProcessCommandResult command = await ProcessCommand.RunAsync(step.Executable, step.Arguments,
             workingDirectory, null, TimeSpan.FromSeconds(step.TimeoutSeconds), cancellationToken).ConfigureAwait(false);
+        if (!command.Started)
+        {
+            string message =
+                $"step '{step.Kind}' executable '{step.Executable}' could not be started: {command.StandardError}";
+            _journal.Write(new
+            {
+                @event = "configuration.error",
+                at = Timestamp(),
+                episodeId,
+                step = step.Kind,
+                executable = step.Executable,
+                message
+            });
+            throw new WatcherConfigurationException(message);
+        }
+
+        return command;
+    }
+
+    private static StepResult CreateStepResult(string kind, ProcessCommandResult command)
+    {
         string combined = command.StandardOutput + command.StandardError;
         if (combined.Length > MaximumOutputTail)
         {
             combined = combined[^MaximumOutputTail..];
         }
 
-        return new StepResult(step.Kind, command.Started, command.Started ? command.ExitCode : null,
-            command.TimedOut, command.DurationMs, combined, command.StandardOutput, command.StandardError);
+        return new StepResult(kind, true, command.ExitCode, command.TimedOut, command.DurationMs, combined,
+            command.StandardOutput, command.StandardError);
+    }
+
+    private static string? ClassifyFailure(VerificationStep step, ProcessCommandResult command)
+    {
+        if (command.TimedOut)
+        {
+            return "timeout";
+        }
+
+        if (command.ExitCode != 0)
+        {
+            return "exit-code";
+        }
+
+        if (!string.Equals(step.Kind, "test", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        MstestSummary summary = TestRunSummaryParser.Parse(
+            command.StandardOutput + "\n" + command.StandardError);
+        if (!summary.HeaderFound)
+        {
+            return "missing-summary";
+        }
+
+        string status = summary.Status.Trim().TrimEnd('!').Trim();
+        if (!string.Equals(status, "Passed", StringComparison.OrdinalIgnoreCase))
+        {
+            return "exit-code";
+        }
+
+        if (summary.Total is not { } total || summary.Failed is not { } failed ||
+            summary.Succeeded is not { } succeeded || summary.Skipped is not { } skipped)
+        {
+            return "missing-summary";
+        }
+
+        if (total == 0)
+        {
+            return "no-tests";
+        }
+
+        if (failed != 0 || succeeded <= 0 || skipped != 0)
+        {
+            return "exit-code";
+        }
+
+        return null;
     }
 
     private void WriteVerification(string check, string episodeId, VerificationRun run)
@@ -532,8 +606,8 @@ internal sealed class WatcherLoop : IDisposable
             timedOut = result.TimedOut,
             durationMs = result.DurationMs,
             outputTail = result.OutputTail,
-            stdoutTail = result.StandardOutputTail,
-            stderrTail = result.StandardErrorTail
+            stdoutTail = TruncateTail(result.StandardOutputTail, MaximumOutputTail),
+            stderrTail = TruncateTail(result.StandardErrorTail, MaximumOutputTail)
         }).ToArray();
 
         _journal.Write(new
@@ -544,8 +618,14 @@ internal sealed class WatcherLoop : IDisposable
             check,
             passed = run.Passed,
             failedStep = run.FailedStep,
+            failureKind = run.FailureKind,
             steps
         });
+    }
+
+    private static string TruncateTail(string value, int maximumLength)
+    {
+        return value.Length <= maximumLength ? value : value[^maximumLength..];
     }
 
     private void WritePassed(string episodeId)
@@ -617,7 +697,8 @@ internal sealed class WatcherLoop : IDisposable
         _journal.Dispose();
     }
 
-    private sealed record VerificationRun(bool Passed, string? FailedStep, List<StepResult> Results);
+    private sealed record VerificationRun(bool Passed, string? FailedStep, string? FailureKind,
+        List<StepResult> Results);
 }
 
 internal sealed class JournalWriter : IDisposable
