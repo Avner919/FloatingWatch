@@ -1400,6 +1400,106 @@ public sealed class SettingsWindowTests
         }, new SettingsStore(profile.SettingsPath), 21, () => [large]);
     }
 
+    [STATestMethod]
+    [DataRow(1d, 4096d)]
+    [DataRow(4096d, 1d)]
+    public void ExtremeAspectSizeFitsToPersistableDipAndSurvivesRelaunch(double widthDip, double heightDip)
+    {
+        using var profile = new TemporarySettingsProfile();
+        ClockMonitor primary = WindowPlacement.GetMonitors().Single(m => m.IsPrimary);
+        WithClock((clock, _, _) => WaitForSave(clock), new SettingsStore(profile.SettingsPath));
+        SeedSettings(profile.SettingsPath, WatchSettings.Default with { WidthDip = widthDip, HeightDip = heightDip });
+
+        // The fitted pair can be committed by CaptureCurrentPlacement during close when a
+        // minimum physical window size makes UpdateDisplay return early; read it afterwards.
+        WithClock((clock, _, _) => WaitForSave(clock), new SettingsStore(profile.SettingsPath), 21);
+        var afterFit = new SettingsStore(profile.SettingsPath).Load();
+        Assert.AreEqual(SettingsReadStatus.Valid, afterFit.Status);
+        Assert.IsTrue(afterFit.Settings.WidthDip >= 1 && afterFit.Settings.WidthDip <= 4096,
+            $"Saved widthDip {afterFit.Settings.WidthDip} is outside [1, 4096].");
+        Assert.IsTrue(afterFit.Settings.HeightDip >= 1 && afterFit.Settings.HeightDip <= 4096,
+            $"Saved heightDip {afterFit.Settings.HeightDip} is outside [1, 4096].");
+        Assert.IsTrue(afterFit.Settings.WidthDip < widthDip || afterFit.Settings.HeightDip < heightDip,
+            "The clock was not fitted to the available work area.");
+        double fittedWidth = afterFit.Settings.WidthDip;
+        double fittedHeight = afterFit.Settings.HeightDip;
+
+        var store = new RecordingStore(profile.SettingsPath);
+        WithClock((clock, _, _) =>
+        {
+            WaitForSave(clock);
+            Assert.IsTrue(store.Saves.All(save =>
+                    Math.Abs(save.WidthDip - fittedWidth) < 1e-9 && Math.Abs(save.HeightDip - fittedHeight) < 1e-9),
+                "A relaunch rewrote the fitted size.");
+            var reloaded = new SettingsStore(profile.SettingsPath).Load();
+            Assert.AreEqual(SettingsReadStatus.Valid, reloaded.Status);
+            Assert.AreEqual(fittedWidth, reloaded.Settings.WidthDip, 1e-9);
+            Assert.AreEqual(fittedHeight, reloaded.Settings.HeightDip, 1e-9);
+            Assert.AreEqual(fittedWidth, clock.RequestedClockSize.Width, 1e-9);
+            Assert.AreEqual(fittedHeight, clock.RequestedClockSize.Height, 1e-9);
+            Assert.AreEqual(-1, clock.ClockSizeIndex);
+            nint visual = new WindowInteropHelper(clock).Handle;
+            double scale = WindowPlacement.GetScale(visual);
+            Rect bounds = NativeBounds(visual);
+            Assert.IsTrue(primary.WorkArea.Contains(bounds), $"Clock {bounds} exceeds {primary.WorkArea}.");
+            Size expected = WindowInputHost.FitClockSize(new Size(fittedWidth, fittedHeight),
+                primary.WorkArea, scale);
+            Assert.AreEqual(expected.Width, bounds.Width, 1.0);
+            Assert.AreEqual(expected.Height, bounds.Height, 1.0);
+        }, store, 21);
+        var final = new SettingsStore(profile.SettingsPath).Load();
+        Assert.AreEqual(SettingsReadStatus.Valid, final.Status);
+        Assert.AreEqual(fittedWidth, final.Settings.WidthDip, 1e-9);
+        Assert.AreEqual(fittedHeight, final.Settings.HeightDip, 1e-9);
+        Assert.IsTrue(store.Saves.All(save =>
+                Math.Abs(save.WidthDip - fittedWidth) < 1e-9 && Math.Abs(save.HeightDip - fittedHeight) < 1e-9),
+            "A relaunch rewrote the fitted size.");
+    }
+
+    [STATestMethod]
+    public void OpenSettingsSizeControlClearsPresetAfterLiveFit()
+    {
+        using var profile = new TemporarySettingsProfile();
+        ClockMonitor primary = WindowPlacement.GetMonitors().Single(m => m.IsPrimary);
+        var large = new ClockMonitor(primary.Id,
+            new Rect(primary.WorkArea.Left, primary.WorkArea.Top, 1600, 1000), primary.Scale, primary.IsPrimary);
+        ClockMonitor[] monitors = [large];
+        WithClock((clock, menu, _) =>
+        {
+            WaitForSave(clock);
+            clock.SetClockSize(2, null);
+            WaitForSave(clock);
+            Assert.AreEqual(2, clock.ClockSizeIndex);
+            Assert.AreEqual(new Size(360, 152), clock.RequestedClockSize);
+            var small = new ClockMonitor(primary.Id,
+                new Rect(primary.WorkArea.Left, primary.WorkArea.Top, 400, 300), primary.Scale, primary.IsPrimary);
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "21:59",
+                dialog =>
+                {
+                    Assert.AreEqual(2, dialog.SizeControl.SelectedIndex);
+                    Assert.AreEqual(new Size(360, 152), clock.RequestedClockSize);
+                },
+                dialog =>
+                {
+                    monitors = [small];
+                    clock.QueueDisplayUpdate();
+                    WaitUntil(clock, () => clock.RequestedClockSize.Width < 360,
+                        "Live fit did not reduce the clock.");
+                    Assert.AreEqual(-1, clock.ClockSizeIndex);
+                    Assert.AreEqual(-1, dialog.SizeControl.SelectedIndex);
+                    Assert.IsTrue(dialog.IsVisible);
+                });
+            WaitForSave(clock);
+            Size fitted = clock.RequestedClockSize;
+            Assert.IsTrue(fitted.Width < 360 && fitted.Height < 152);
+            Assert.AreEqual(-1, clock.ClockSizeIndex);
+            var saved = new SettingsStore(profile.SettingsPath).Load();
+            Assert.AreEqual(SettingsReadStatus.Valid, saved.Status);
+            Assert.AreEqual(fitted.Width, saved.Settings.WidthDip, 0.01);
+            Assert.AreEqual(fitted.Height, saved.Settings.HeightDip, 0.01);
+        }, new SettingsStore(profile.SettingsPath), 21, () => monitors);
+    }
+
     private static void SeedSettings(string path, WatchSettings settings)
     {
         var store = new SettingsStore(path);
