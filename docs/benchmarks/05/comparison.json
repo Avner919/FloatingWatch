@@ -1,0 +1,302 @@
+{
+  "phase": "05-vosstanovlenie-razmera-i-sravnenie-zapuskov",
+  "computedAt": "2026-12-22T17:23:44.104Z",
+  "rule": {
+    "id": "D-08",
+    "text": "Only runs that completed and passed identical checks are comparable; lower total actual tokens wins; on equality lower wall-clock interval wins; no passer or incomplete data yields no winner. Merge into main additionally requires explicit user approval."
+  },
+  "baselineSha": "7561498e4134009d13859b0580a8a2e5a143af20",
+  "tag": "bench-05-base",
+  "protocolSha256": "735405dce5da080e88cc419f1d88026f0793ed2771eaf0b54b5990c202772609",
+  "eligibility": {
+    "solo": {
+      "runStatus": "accepted",
+      "accepted": true,
+      "checksPassed": true,
+      "missing": [],
+      "totalTokens": 52702882,
+      "durationSeconds": 3646.02,
+      "candidateSha": "f385c3282544594d20dc5b50043810c2355e05cb",
+      "reviewApproved": true,
+      "approval": {
+        "text": "Одобряю одиночный запуск — f385c3282544594d20dc5b50043810c2355e05cb",
+        "at": "2026-12-22T16:20:52.268Z",
+        "sha": "f385c3282544594d20dc5b50043810c2355e05cb",
+        "source": "ask_user_question",
+        "toolResultSeq": 4722
+      }
+    },
+    "team": {
+      "runStatus": "accepted",
+      "accepted": true,
+      "checksPassed": true,
+      "missing": [],
+      "totalTokens": 89504956,
+      "durationSeconds": 3499.942,
+      "candidateSha": "bf32e955dc41f1d7a43bd33db03b6eb83c74cd6e",
+      "reviewApproved": true,
+      "approval": {
+        "text": "Одобряю командный запуск — bf32e955dc41f1d7a43bd33db03b6eb83c74cd6e",
+        "at": "2026-12-22T17:21:41.824Z",
+        "sha": "bf32e955dc41f1d7a43bd33db03b6eb83c74cd6e",
+        "source": "ask_user_question",
+        "toolResultSeq": 5455
+      }
+    }
+  },
+  "accounting": {
+    "solo": {
+      "uniqueRecordSum": 52702882,
+      "reportedTotal": 52702882,
+      "reconciled": true,
+      "rawRecords": 297,
+      "uniqueRecords": 297,
+      "duplicateRecords": 0,
+      "arithmeticMismatches": 0,
+      "roleSum": 52702882,
+      "roleDuplicateIds": 0,
+      "roleUsageRecordCount": 297,
+      "tokenFields": {
+        "inputTokens": 452933,
+        "outputTokens": 366045,
+        "cacheReadTokens": 51883904,
+        "cacheWriteTokens": 0,
+        "totalTokens": 52702882
+      },
+      "perRole": [
+        {
+          "role": "orchestrator",
+          "model": "deepseek-account/deepseek-flash",
+          "recordCount": 55,
+          "totalTokens": 13785828,
+          "inputTokens": 36828,
+          "outputTokens": 44936,
+          "cacheReadTokens": 13704064,
+          "cacheWriteTokens": 0
+        },
+        {
+          "role": "solo",
+          "model": "deepseek-account/deepseek-flash",
+          "recordCount": 131,
+          "totalTokens": 26536724,
+          "inputTokens": 154058,
+          "outputTokens": 175946,
+          "cacheReadTokens": 26206720,
+          "cacheWriteTokens": 0
+        },
+        {
+          "role": "reviewer",
+          "model": "deepseek-account/deepseek-flash",
+          "recordCount": 47,
+          "totalTokens": 5652460,
+          "inputTokens": 126206,
+          "outputTokens": 81262,
+          "cacheReadTokens": 5444992,
+          "cacheWriteTokens": 0
+        },
+        {
+          "role": "background-repair",
+          "model": "deepseek-account/deepseek-flash",
+          "recordCount": 64,
+          "totalTokens": 6727870,
+          "inputTokens": 135841,
+          "outputTokens": 63901,
+          "cacheReadTokens": 6528128,
+          "cacheWriteTokens": 0
+        }
+      ]
+    },
+    "team": {
+      "uniqueRecordSum": 89504956,
+      "reportedTotal": 89504956,
+      "reconciled": true,
+      "rawRecords": 382,
+      "uniqueRecords": 382,
+      "duplicateRecords": 0,
+      "arithmeticMismatches": 0,
+      "roleSum": 89504956,
+      "roleDuplicateIds": 0,
+      "roleUsageRecordCount": 382,
+      "tokenFields": {
+        "inputTokens": 574347,
+        "outputTokens": 530737,
+        "cacheReadTokens": 88399872,
+        "cacheWriteTokens": 0,
+        "totalTokens": 89504956
+      },
+      "perRole": [
+        {
+          "role": "logic",
+          "model": "deepseek-account/deepseek-flash",
+          "recordCount": 29,
+          "totalTokens": 2573494,
+          "inputTokens": 65479,
+          "outputTokens": 49007,
+          "cacheReadTokens": 2459008,
+          "cacheWriteTokens": 0
+        },
+        {
+          "role": "wpf",
+          "model": "deepseek-account/deepseek-flash",
+          "recordCount": 88,
+          "totalTokens": 15485801,
+          "inputTokens": 130849,
+          "outputTokens": 109000,
+          "cacheReadTokens": 15245952,
+          "cacheWriteTokens": 0
+        },
+        {
+          "role": "tests",
+          "model": "deepseek-account/deepseek-flash",
+          "recordCount": 139,
+          "totalTokens": 37214951,
+          "inputTokens": 184228,
+          "outputTokens": 235587,
+          "cacheReadTokens": 36795136,
+          "cacheWriteTokens": 0
+        },
+        {
+          "role": "orchestrator",
+          "model": "deepseek-account/deepseek-flash",
+          "recordCount": 67,
+          "totalTokens": 25540707,
+          "inputTokens": 42127,
+          "outputTokens": 45652,
+          "cacheReadTokens": 25452928,
+          "cacheWriteTokens": 0
+        },
+        {
+          "role": "reviewer",
+          "model": "deepseek-account/deepseek-flash",
+          "recordCount": 59,
+          "totalTokens": 8690003,
+          "inputTokens": 151664,
+          "outputTokens": 91491,
+          "cacheReadTokens": 8446848,
+          "cacheWriteTokens": 0
+        }
+      ]
+    }
+  },
+  "fairness": {
+    "sameBaseline": true,
+    "sameProtocol": true,
+    "sameWatcherConfig": true,
+    "sameExe": true,
+    "checksSame": true,
+    "passed": true,
+    "environmentComparable": true,
+    "note": "Both runs on same host/user/session and actual WPF DPI 125%; protocol 96 was non-DPI-aware measurement erratum; see dpiErrata."
+  },
+  "measurementComplete": true,
+  "winner": "solo",
+  "reason": "fewer-tokens",
+  "winnerCandidateSha": "f385c3282544594d20dc5b50043810c2355e05cb",
+  "winnerBranch": "bench/05-solo",
+  "tieBreakUsed": false,
+  "decisionSummary": {
+    "soloTotalTokens": 52702882,
+    "teamTotalTokens": 89504956,
+    "tokenDifferenceSoloMinusTeam": -36802074,
+    "soloDurationSeconds": 3646.02,
+    "teamDurationSeconds": 3499.942,
+    "durationDifferenceSoloMinusTeam": 146.078,
+    "note": "Solo has fewer total tokens; the shorter team interval does not affect the primary token criterion."
+  },
+  "dpiErrata": {
+    "protocolRecordedDpi": 96,
+    "actualWpfDpi": 120,
+    "actualWpfScale": 1.25,
+    "registryAppliedDpi": 120,
+    "howMeasured": "WPF VisualTreeHelper.GetDpi(actual clock) = 1.25 during Tests regression; DPI-aware Win32 GetDpiForSystem = 120; registry AppliedDPI = 120.",
+    "sameActualEnvironmentForBoth": true,
+    "affectsTimeOrTokenComparison": false,
+    "note": "Protocol 96/100% was measured by a non-DPI-aware process. Both runs actually ran on the same machine at 125%. Recorded as erratum; frozen protocol is not rewritten."
+  },
+  "assumptions": [
+    {
+      "requirement": "SAVE-04",
+      "probe": "unclassified",
+      "status": "unresolved",
+      "assumption": "Валидный размер — пара конечных чисел 1–4096 DIP включительно; дробные DIP допустимы; отсутствие/невалидность любого поля сбрасывает обе размерности к 180×76 и требует ремонта, сохраняя остальные валидные поля; уменьшенный размер сохраняется и не растёт."
+    },
+    {
+      "requirement": "BENCH-01",
+      "probe": "idempotency",
+      "status": "unresolved",
+      "assumption": "Один запуск с данным run id выполняется один раз: после выдачи задания повторный запуск не переигрывает его и не перезаписывает запечатанные данные; новая попытка возможна только до выдачи задания с записью причины."
+    },
+    {
+      "requirement": "BENCH-01",
+      "probe": "concurrency",
+      "status": "unresolved",
+      "assumption": "В один момент активен только один замер; solo и team не перекрываются; повторный/параллельный вызов оркестратора обязан отказаться от старта."
+    },
+    {
+      "requirement": "BENCH-02",
+      "probe": "unclassified",
+      "status": "unresolved",
+      "assumption": "Токены — только фактические записи DSH/LLM-рантайма с уникальным id; при пропуске любой роли замер останавливается и публикуется как неполный только с явной пометкой; интервал — UTC-метки от выдачи до приёмки."
+    },
+    {
+      "requirement": "BENCH-03",
+      "probe": "unclassified",
+      "status": "unresolved",
+      "assumption": "README содержит только числа, совпадающие с comparison.json/run.json, ссылки на исходные данные и явные ограничения одной задачи; пропуски обозначаются явно."
+    },
+    {
+      "requirement": "RUN-01",
+      "probe": "unclassified",
+      "status": "unresolved",
+      "assumption": "Граница «один сеанс пользователя Windows» — идентификатор сеанса входа плюс SID; проверки RUN-01 вне сравнения, в 05-07."
+    }
+  ],
+  "publishedEvidence": {
+    "docs/benchmarks/05/solo/run.json": {
+      "sha256": "0d7b699b945da840147282ecae3db40a8345be93cff927665a4294ca77d022e7",
+      "bytes": 374039
+    },
+    "docs/benchmarks/05/solo/handoff.md": {
+      "sha256": "4eaa834474d7e19e11e569ee84a2849a6e950d230f73ece3c9b8dd14156f6838",
+      "bytes": 20199
+    },
+    "docs/benchmarks/05/team/run.json": {
+      "sha256": "aa7285846f3d4a54949ca92bae49c7c60e08c215f01f6939806f583e84f1fee2",
+      "bytes": 464083
+    },
+    "docs/benchmarks/05/team/handoffs/logic.md": {
+      "sha256": "fbae3b41826ab94750fbe0647895c22ecd82169241b76ece1549ae1c0be691a0",
+      "bytes": 27103
+    },
+    "docs/benchmarks/05/team/handoffs/wpf.md": {
+      "sha256": "8a8a2a887e037702a9fcafa521e1a4d279b1332c58c03c91d1e7ae31eb2afaf8",
+      "bytes": 24349
+    },
+    "docs/benchmarks/05/team/handoffs/tests.md": {
+      "sha256": "33f58b7ed0abeda4ba5ec9c2193d1358517df2cd5228b0d23cc088ec86862588",
+      "bytes": 41684
+    },
+    "docs/benchmarks/05/solo/solo.bundle": {
+      "sha256": "ea5b37ab637027c86f842d4e18f01d672586db7491f084de737b35591a20c64a"
+    },
+    "docs/benchmarks/05/team/team.bundle": {
+      "sha256": "eabde8c6ba14b1eba8b65a34b7deb3611b9cbe68d4063c6bcf2427242cd9d649"
+    },
+    "sealedSoloManifest": {
+      "sha256": "cd8d000f8748f5bb649fd1ad8d764fe27cc45fc90785d070c266e728885d046f"
+    },
+    "sealedTeamManifest": {
+      "sha256": "70c4cd27103228806860a54f8b191a3f819721bd2c9963ab9fa262dd4f9d22b4"
+    }
+  },
+  "integration": {
+    "status": "pending-approval",
+    "approved": false,
+    "approval": null,
+    "mergedCandidateSha": null,
+    "mergeCommit": null,
+    "filesChanged": [],
+    "postIntegrationVerified": false,
+    "notes": "Awaiting separate explicit user approval to merge the D-08 winner; no merge performed in task 1."
+  }
+}
