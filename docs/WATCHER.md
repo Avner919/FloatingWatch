@@ -198,4 +198,29 @@ Get-Content artifacts/watcher/journal.jsonl | ForEach-Object { $_ | ConvertFrom-
 
 ## Фактические результаты этапа 04
 
-Заполняется итоговой проверкой из чистого снимка (задача 3 плана 04-04).
+Проверка выполнена 2026-12-22 из чистого снимка `git archive HEAD` (HEAD `d1d8a92`, до добавления этого раздела) в каталоге `C:\Users\User\AppData\Local\Temp\FloatingWatch-CleanSnapshot-04-04-41567a0f7af94b07b855f670d519b57c`. Использовался `C:\Users\User\.dotnet-sdk-11.0.100\dotnet.exe`; `dotnet --version` вывел `11.0.100`.
+
+| Команда (из корня снимка) | Результат |
+|---|---|
+| `dotnet restore FloatingWatch.slnx --locked-mode --source https://api.nuget.org/v3/index.json` | код 0; восстановлены 4 проекта |
+| `dotnet build FloatingWatch.slnx --no-restore -warnaserror` | код 0; 0 предупреждений, 0 ошибок |
+| `dotnet test --solution FloatingWatch.slnx --no-build --no-restore --output Detailed` | код 0; `total: 150`, `failed: 0`, `succeeded: 150`, `skipped: 0`, `duration: 2m 33s 127ms` |
+| `dotnet publish src/FloatingWatch.Watcher/FloatingWatch.Watcher.csproj -c Debug --no-restore -o artifacts/watcher/host` | код 0; `artifacts\watcher\host\FloatingWatch.Watcher.exe` существует |
+
+В чистом прогоне присутствовали и прошли все группы тестов watcher: `WatcherProcessTests` (например, `WatcherVerifiesSingleCodeEditOnceAndReportsResult`, `EpisodeAndAttemptSurviveRestart`, `InterruptedRepairReportsStableFailureOnce`), `WatcherRepairTests` (`FailedVerificationRepairsInSeparateBranchAndRetestSucceeds`), `WatcherEpisodeStateTests` (`StateStoreRoundTripsAndWritesAtomically`), `WatcherChangeDetectionTests` (`WatchFilterAcceptsOnlyConfiguredSourcePaths`), `WatcherConfigurationTests` (`DefaultConfigSynthesizesLockedRestoreBuildAndTest`), `WatcherVerificationTests` (`PositiveMSTestSummaryIsSuccess`, `ZeroDiscoveredTestsFailAsNoTestsAndUseSingleAttempt`, `VerificationTimeoutKillsProcessTree`, `MissingStepExecutableStopsWithConfigurationError`). Пропусков нет.
+
+Ручной smoke-запуск опубликованного exe: `C:\Users\User\AppData\Local\Temp\FloatingWatch-CleanSnapshot-04-04-41567a0f7af94b07b855f670d519b57c\artifacts\watcher\host\FloatingWatch.Watcher.exe watch --config watcher.json` в отдельном временном git-репозитории `C:\Users\User\AppData\Local\Temp\FloatingWatch-Smoke04-04-e7950c55ec104f91a4f91e29a139a0f3`. Заглушки шагов — `.cmd`-скрипты (не настоящий dotnet): restore/build завершались кодом 0, test печатал многострочный `Test run summary: Failed!` (`total: 1`, `failed: 1`, `succeeded: 0`, `skipped: 0`) и возвращал 1. Заглушка команды исправления меняла `src/Sample.cs` в отдельном worktree на содержимое без исправления и выходила с кодом 0.
+
+- Временный репозиторий: начальный коммит `main` — `366b115fd21f9c149784ebbe8a318b0a00e249de`; после запуска watcher внешняя правка `src/Sample.cs` (`Value = 42`) осталась на месте, `HEAD`/ветка `main` не изменились, `git status --porcelain` до и после одинаков — ` M src/Sample.cs`.
+- Заглушка repair вызвана ровно один раз; маркер шагов содержит `restore`, `build`, `test` дважды (начальная и повторная проверка); в журнале два `verification.completed`: `check=initial` и `check=after-repair`, оба `passed=false`, `failedStep=test`, `failureKind=exit-code`.
+- `repair.finished`: `outcome=committed`, `exitCode=0`, `timedOut=false`; ветка `fix/auto-20261222-111232-43ef538d4715`, коммит `c78076b4b7e579ee3aed0444da579cbeb4e05fe9`. Ветка существует только во временном репозитории; `git rev-list --count main..fix/auto-…` = 1, `git merge-base --is-ancestor fix/auto-… main` вернул 1; `git worktree list` содержит только основной worktree.
+- `episode.closed`: `outcome=repair-exhausted`, `attemptsUsed=1`, сообщение `REPAIR EXHAUSTED episode=43ef538d4715 branch=fix/auto-20261222-111232-43ef538d4715 step=test`; в stderr ровно одна строка с тем же текстом, stdout пуст.
+- Watcher был остановлен после получения `episode.closed`; после остановки процессов `FloatingWatch.Watcher` не осталось. Основное рабочее дерево FloatingWatch smoke-запуск не изменял (его временные каталоги остаются под `%TEMP%` для просмотра).
+
+Пример строки журнала из smoke-запуска:
+
+```jsonl
+{"event":"episode.closed","at":"2026-12-22T11:12:32.7747330Z","episodeId":"43ef538d4715","outcome":"repair-exhausted","attemptsUsed":1,"message":"REPAIR EXHAUSTED episode=43ef538d4715 branch=fix/auto-20261222-111232-43ef538d4715 step=test"}
+```
+
+Человеческая проверка из плана (прочитать этот документ, пример журнала и временный репозиторий, принять решение о ревью ветки исправления) не выполнялась — она остаётся человеку.
