@@ -1,0 +1,18 @@
+{
+  "root": ".",
+  "watch": ["src", "tests", "FloatingWatch.slnx", "global.json"],
+  "excludeDirectories": ["bin", "obj", ".git", ".artifacts", "artifacts", ".vs"],
+  "debounceMilliseconds": 1500,
+  "stateDirectory": "artifacts/watcher",
+  "verification": {
+    "solution": "FloatingWatch.slnx",
+    "dotnetPath": null,
+    "timeoutSeconds": 900,
+    "steps": []
+  },
+  "repair": {
+    "command": null,
+    "arguments": [],
+    "timeoutSeconds": 900
+  }
+}
