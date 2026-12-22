@@ -1,0 +1,446 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+namespace FloatingWatch.Tests;
+
+[TestClass]
+[DoNotParallelize]
+public sealed class WatcherProcessTests
+{
+    private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan VerificationTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan OutputTimeout = TimeSpan.FromSeconds(5);
+
+    [TestMethod]
+    public void WatcherVerifiesSingleCodeEditOnceAndReportsResult()
+    {
+        using var scenario = new WatcherScenario("edit-once");
+        scenario.WriteSample("class Sample { public int Value = 1; }");
+        scenario.StartWatcher();
+        scenario.WaitForStarted();
+
+        scenario.WriteSample("class Sample { public int Value = 2; }");
+        JsonElement closed = scenario.WaitForClosed(1);
+
+        string episodeId = closed.GetProperty("episodeId").GetString()!;
+        Assert.AreEqual("succeeded", closed.GetProperty("outcome").GetString());
+        Assert.AreEqual(0, closed.GetProperty("attemptsUsed").GetInt32());
+
+        CollectionAssert.AreEqual(new[] { "restore", "build", "test" }, scenario.ReadMarker());
+
+        List<JsonElement> opened = scenario.Events("episode.opened");
+        Assert.AreEqual(1, opened.Count);
+        Assert.AreEqual(episodeId, opened[0].GetProperty("episodeId").GetString());
+        Assert.IsFalse(string.IsNullOrWhiteSpace(opened[0].GetProperty("fingerprint").GetString()));
+
+        List<JsonElement> completed = scenario.Events("verification.completed");
+        Assert.AreEqual(1, completed.Count);
+        Assert.AreEqual(episodeId, completed[0].GetProperty("episodeId").GetString());
+        Assert.AreEqual("initial", completed[0].GetProperty("check").GetString());
+        Assert.IsTrue(completed[0].GetProperty("passed").GetBoolean());
+        Assert.AreEqual(JsonValueKind.Null, completed[0].GetProperty("failedStep").ValueKind);
+        AssertSteps(completed[0], 0, 0, 0);
+
+        List<JsonElement> started = scenario.Events("watcher.started");
+        Assert.AreEqual(1, started.Count);
+        Assert.IsTrue(started[0].GetProperty("pid").GetInt32() > 0);
+        Assert.AreEqual(scenario.Root, Path.GetFullPath(started[0].GetProperty("root").GetString()!));
+        Assert.IsTrue(DateTimeOffset.TryParse(started[0].GetProperty("at").GetString(), out _));
+
+        scenario.WaitForOutput(stdout: true, "VERIFICATION PASSED");
+        scenario.WaitForOutput(stdout: true, "episode=" + episodeId);
+
+        scenario.SetTestFailure();
+        scenario.WriteSample("class Sample { public int Value = 3; }");
+        JsonElement failedClosed = scenario.WaitForClosed(2);
+        string failedEpisodeId = failedClosed.GetProperty("episodeId").GetString()!;
+        Assert.AreNotEqual(episodeId, failedEpisodeId);
+        Assert.AreEqual("verification-failed", failedClosed.GetProperty("outcome").GetString());
+        Assert.AreEqual(0, failedClosed.GetProperty("attemptsUsed").GetInt32());
+        Assert.IsFalse(string.IsNullOrWhiteSpace(failedClosed.GetProperty("message").GetString()));
+
+        completed = scenario.Events("verification.completed");
+        Assert.AreEqual(2, completed.Count);
+        Assert.IsFalse(completed[1].GetProperty("passed").GetBoolean());
+        Assert.AreEqual("test", completed[1].GetProperty("failedStep").GetString());
+        AssertSteps(completed[1], 0, 0, 1);
+
+        scenario.WaitForOutput(stdout: false, "VERIFICATION FAILED");
+        scenario.WaitForOutput(stdout: false, "episode=" + failedEpisodeId);
+        scenario.WaitForOutput(stdout: false, "step=test");
+        scenario.AssertStillRunning();
+        CollectionAssert.AreEqual(
+            new[] { "restore", "build", "test", "restore", "build", "test" },
+            scenario.ReadMarker());
+
+        scenario.ClearTestFailure();
+        scenario.WriteSample("class Sample { public int Value = 4; }");
+        JsonElement recoveredClosed = scenario.WaitForClosed(3);
+        Assert.AreEqual("succeeded", recoveredClosed.GetProperty("outcome").GetString());
+        Assert.AreNotEqual(failedEpisodeId, recoveredClosed.GetProperty("episodeId").GetString());
+        CollectionAssert.AreEqual(
+            new[] { "restore", "build", "test", "restore", "build", "test", "restore", "build", "test" },
+            scenario.ReadMarker());
+    }
+
+    private static void AssertSteps(JsonElement completed, params int[] expectedExitCodes)
+    {
+        JsonElement steps = completed.GetProperty("steps");
+        Assert.AreEqual(3, steps.GetArrayLength());
+        string[] kinds = steps.EnumerateArray()
+            .Select(step => step.GetProperty("kind").GetString()!).ToArray();
+        CollectionAssert.AreEqual(new[] { "restore", "build", "test" }, kinds);
+        int index = 0;
+        foreach (JsonElement step in steps.EnumerateArray())
+        {
+            Assert.AreEqual(expectedExitCodes[index], step.GetProperty("exitCode").GetInt32());
+            Assert.IsFalse(step.GetProperty("timedOut").GetBoolean());
+            Assert.IsTrue(step.GetProperty("durationMs").GetInt64() >= 0);
+            Assert.AreEqual(JsonValueKind.String, step.GetProperty("outputTail").ValueKind);
+            index++;
+        }
+    }
+
+    private sealed class WatcherScenario : IDisposable
+    {
+        private static readonly string[] NoiseDirectories =
+            ["bin", "obj", ".git", ".artifacts", "artifacts", ".vs"];
+        private readonly List<string> _stdout = [];
+        private readonly List<string> _stderr = [];
+        private readonly object _outputGate = new();
+        private Process? _process;
+        private bool _disposed;
+
+        internal WatcherScenario(string name)
+        {
+            Root = Path.Combine(Path.GetTempPath(), "FloatingWatch-WatcherProcessTests",
+                name + "-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path.Combine(Root, "src"));
+            Directory.CreateDirectory(Path.Combine(Root, "stubs"));
+            File.WriteAllText(Path.Combine(Root, "src", "Sample.cs"),
+                "class Sample { public int Value = 0; }", new UTF8Encoding(false));
+            WriteStub("restore", "echo restore>>marker.txt");
+            WriteStub("build", "echo build>>marker.txt");
+            WriteStub("test", "echo test>>marker.txt\r\nif exist test-fail.flag exit /b 1");
+            WriteConfiguration();
+        }
+
+        internal string Root { get; }
+
+        internal string JournalPath => Path.Combine(Root, "artifacts", "watcher", "journal.jsonl");
+
+        private string MarkerPath => Path.Combine(Root, "marker.txt");
+
+        private string FailureFlagPath => Path.Combine(Root, "test-fail.flag");
+
+        internal void WriteSample(string content)
+        {
+            File.WriteAllText(Path.Combine(Root, "src", "Sample.cs"), content, new UTF8Encoding(false));
+        }
+
+        internal void SetTestFailure() => File.WriteAllText(FailureFlagPath, "fail");
+
+        internal void ClearTestFailure() => File.Delete(FailureFlagPath);
+
+        internal void StartWatcher()
+        {
+            string executable = FindBuiltWatcherExecutable();
+            var startInfo = new ProcessStartInfo(executable)
+            {
+                UseShellExecute = false,
+                WorkingDirectory = Root,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            startInfo.ArgumentList.Add("watch");
+            startInfo.ArgumentList.Add("--config");
+            startInfo.ArgumentList.Add("watcher.json");
+            _process = new Process { StartInfo = startInfo };
+            _process.OutputDataReceived += (_, args) =>
+            {
+                if (args.Data is null)
+                {
+                    return;
+                }
+
+                lock (_outputGate)
+                {
+                    _stdout.Add(args.Data);
+                }
+            };
+            _process.ErrorDataReceived += (_, args) =>
+            {
+                if (args.Data is null)
+                {
+                    return;
+                }
+
+                lock (_outputGate)
+                {
+                    _stderr.Add(args.Data);
+                }
+            };
+            Assert.IsTrue(_process.Start(), "The watcher process did not start.");
+            _process.BeginOutputReadLine();
+            _process.BeginErrorReadLine();
+        }
+
+        internal void WaitForStarted()
+        {
+            WaitFor(() => Events("watcher.started").Count >= 1, StartupTimeout,
+                "watcher.started did not appear in the journal.");
+        }
+
+        internal JsonElement WaitForClosed(int count)
+        {
+            WaitFor(() => Events("episode.closed").Count >= count, VerificationTimeout,
+                $"episode.closed #{count} did not appear in the journal.");
+            return Events("episode.closed")[count - 1];
+        }
+
+        internal List<JsonElement> Events(string name)
+        {
+            return ReadJournal()
+                .Where(element => element.TryGetProperty("event", out JsonElement value) &&
+                                  value.ValueKind == JsonValueKind.String && value.GetString() == name)
+                .ToList();
+        }
+
+        internal string[] ReadMarker()
+        {
+            if (!File.Exists(MarkerPath))
+            {
+                return [];
+            }
+
+            return ReadAllTextShared(MarkerPath)
+                .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+        }
+
+        internal void WaitForOutput(bool stdout, string expected)
+        {
+            WaitFor(() => Snapshot(stdout).Contains(expected, StringComparison.Ordinal), OutputTimeout,
+                $"{(stdout ? "stdout" : "stderr")} did not contain '{expected}'.");
+        }
+
+        internal void AssertStillRunning()
+        {
+            Assert.IsNotNull(_process);
+            Assert.IsFalse(_process.HasExited,
+                $"The watcher exited early with code {_process.ExitCode}. stdout: {Snapshot(true)} stderr: {Snapshot(false)}");
+        }
+
+        private string Snapshot(bool stdout)
+        {
+            lock (_outputGate)
+            {
+                return stdout ? string.Join("\n", _stdout) : string.Join("\n", _stderr);
+            }
+        }
+
+        private List<JsonElement> ReadJournal()
+        {
+            var events = new List<JsonElement>();
+            if (!File.Exists(JournalPath))
+            {
+                return events;
+            }
+
+            string text;
+            try
+            {
+                text = ReadAllTextShared(JournalPath);
+            }
+            catch (IOException)
+            {
+                return events;
+            }
+
+            foreach (string line in text.Split('\n'))
+            {
+                string trimmed = line.Trim();
+                if (trimmed.Length == 0)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    using JsonDocument document = JsonDocument.Parse(trimmed);
+                    events.Add(document.RootElement.Clone());
+                }
+                catch (JsonException)
+                {
+                    // A partially flushed last line is re-read on the next poll.
+                }
+            }
+
+            return events;
+        }
+
+        private static string ReadAllTextShared(string path)
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            return reader.ReadToEnd();
+        }
+
+        private void WaitFor(Func<bool> condition, TimeSpan timeout, string message)
+        {
+            var watch = Stopwatch.StartNew();
+            while (watch.Elapsed < timeout)
+            {
+                if (condition())
+                {
+                    return;
+                }
+
+                if (_process is { HasExited: true })
+                {
+                    Assert.Fail($"{message} The watcher exited early with code {_process.ExitCode}. " +
+                                $"stdout: {Snapshot(true)} stderr: {Snapshot(false)}");
+                }
+
+                Thread.Sleep(50);
+            }
+
+            if (condition())
+            {
+                return;
+            }
+
+            Assert.Fail($"{message} Timed out after {timeout.TotalSeconds:0}s. " +
+                        $"stdout: {Snapshot(true)} stderr: {Snapshot(false)} journal: " +
+                        (File.Exists(JournalPath) ? ReadAllTextShared(JournalPath) : "<missing>"));
+        }
+
+        private void WriteStub(string kind, string body)
+        {
+            string path = Path.Combine(Root, "stubs", kind + ".cmd");
+            File.WriteAllText(path, "@echo off\r\n" + body + "\r\nexit /b 0\r\n", new UTF8Encoding(false));
+        }
+
+        private void WriteConfiguration()
+        {
+            string commandProcessor = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe";
+            object[] steps =
+            [
+                new
+                {
+                    kind = "restore", executable = commandProcessor,
+                    arguments = new[] { "/d", "/c", "stubs\\restore.cmd" }, timeoutSeconds = 30
+                },
+                new
+                {
+                    kind = "build", executable = commandProcessor,
+                    arguments = new[] { "/d", "/c", "stubs\\build.cmd" }, timeoutSeconds = 30
+                },
+                new
+                {
+                    kind = "test", executable = commandProcessor,
+                    arguments = new[] { "/d", "/c", "stubs\\test.cmd" }, timeoutSeconds = 30
+                }
+            ];
+            var configuration = new
+            {
+                root = ".",
+                watch = new[] { "src", "tests", "FloatingWatch.slnx", "global.json" },
+                excludeDirectories = NoiseDirectories,
+                debounceMilliseconds = 150,
+                stateDirectory = "artifacts/watcher",
+                verification = new
+                {
+                    solution = "FloatingWatch.slnx",
+                    dotnetPath = (string?)null,
+                    timeoutSeconds = 30,
+                    steps
+                },
+                repair = new { command = (string?)null, arguments = Array.Empty<string>(), timeoutSeconds = 30 }
+            };
+            File.WriteAllText(Path.Combine(Root, "watcher.json"),
+                JsonSerializer.Serialize(configuration, new JsonSerializerOptions { WriteIndented = true }),
+                new UTF8Encoding(false));
+        }
+
+        private static string FindBuiltWatcherExecutable()
+        {
+            for (string? directory = AppContext.BaseDirectory; !string.IsNullOrEmpty(directory);
+                 directory = Directory.GetParent(directory)?.FullName)
+            {
+                string solution = Path.Combine(directory, "FloatingWatch.slnx");
+                string executable = Path.Combine(directory, "src", "FloatingWatch.Watcher", "bin", "Debug",
+                    "net11.0", "FloatingWatch.Watcher.exe");
+                if (File.Exists(solution) && File.Exists(executable))
+                {
+                    return executable;
+                }
+            }
+
+            Assert.Fail("FloatingWatch.Watcher.exe from the Debug command build was not found above the test output.");
+            return "";
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            if (_process is not null)
+            {
+                try
+                {
+                    if (!_process.HasExited)
+                    {
+                        _process.Kill(entireProcessTree: true);
+                        _process.WaitForExit(10000);
+                    }
+                }
+                catch (InvalidOperationException)
+                {
+                    // The process already ended.
+                }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                    // The process already ended and the handle is no longer usable.
+                }
+                finally
+                {
+                    _process.Dispose();
+                }
+            }
+
+            for (int attempt = 0; attempt < 20; attempt++)
+            {
+                try
+                {
+                    if (Directory.Exists(Root))
+                    {
+                        Directory.Delete(Root, recursive: true);
+                    }
+
+                    return;
+                }
+                catch (IOException)
+                {
+                    Thread.Sleep(100);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    Thread.Sleep(100);
+                }
+            }
+        }
+    }
+}
