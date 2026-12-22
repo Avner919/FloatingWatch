@@ -2,18 +2,18 @@
 gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: Восстановление размера и сравнение запусков
-status: executing
-stopped_at: 05-02 verified
-last_updated: "2026-12-22T14:36:05.591Z"
+status: paused
+stopped_at: 05-03 complete; token-accounting preflight blocked
+last_updated: "2026-12-22T14:50:16.978Z"
 last_activity: 2026-12-22
 last_activity_desc: Phase 05 execution started
-state_head: 1171ed85613e6b46c287837a4ecf55c74e9d6872
+state_head: f76192d4220419934a8fc401bf8752d66159ebef
 progress:
   total_phases: 5
   completed_phases: 4
   total_plans: 24
-  completed_plans: 18
-  percent: 75
+  completed_plans: 19
+  percent: 79
 ---
 
 # Project State
@@ -28,11 +28,11 @@ See: .planning/PROJECT.md (updated 2026-12-14)
 ## Current Position
 
 Phase: 05 (Восстановление размера и сравнение запусков) — EXECUTING
-Plan: 3 of 8
-Status: Ready to execute
-Last activity: 2026-12-22 — 05-02 verified
+Plan: 4 of 8
+Status: PAUSED — token-accounting preflight blocked
+Last activity: 2026-12-22 — 05-03 complete; measurement plans not started
 
-Progress: [███████░░░] 75%
+Progress: [███████░░░] 79%
 
 ## Performance Metrics
 
@@ -77,6 +77,7 @@ Progress: [███████░░░] 75%
 - До измерений подтвердить учёт токенов всех ролей, оркестрации, ревью и фоновых исправлений. Фактических результатов пока нет.
 - Ручные сценарии из `docs/handoffs/03/wpf.md` (интерактивное отключение монитора, масштабы помимо 125%) не подтверждены отдельными наблюдениями; автоматические проверки и запуски на двух экранах 125% прошли.
 - Code review этапа 4 оставил открытые предупреждения WR-01–WR-04 и INFO IN-01 (блокировка до чтения состояния, ошибки чтения отпечатка, отсутствующий каталог наблюдения, байтовые лимиты вывода, узкое окно уведомления) — см. `04-REVIEW-DISPOSITION.md`; они не блокируют этап 4, но должны быть исправлены в следующей работе.
+- **Блокер 05-03:** `docs/benchmarks/05/preflight.json` имеет `status: blocked`. Пробные сессии ролей не были созданы из-за глубины субагента, а headless DSH CLI не проходит вход (`MISSING_CREDENTIAL` / `ACCOUNT_SIGN_IN_REQUIRED`, 0 usage-записей). По D-12 и must_haves 05-03 планы 05-04–05-08 не запускать до успешного preflight; фактические токены и время не подменять оценками.
 
 ## Deferred Items
 
@@ -86,6 +87,6 @@ Progress: [███████░░░] 75%
 
 ## Session Continuity
 
-Last session: 2026-12-22T14:36:05.591Z
-Stopped at: 05-02 verified
-Resume file: .planning/phases/05-vosstanovlenie-razmera-i-sravnenie-zapuskov/05-03-PLAN.md
+Last session: 2026-12-22T14:50:16.978Z
+Stopped at: 05-03 complete; token-accounting preflight blocked (no 05-04 start)
+Resume file: docs/benchmarks/05/preflight.json
