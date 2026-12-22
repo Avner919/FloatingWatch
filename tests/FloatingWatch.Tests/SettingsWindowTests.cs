@@ -653,6 +653,197 @@ public sealed class SettingsWindowTests
     }
 
     [STATestMethod]
+    public void ReleasedDragPersistsClampedPlacement()
+    {
+        const uint WM_LBUTTONDOWN = 0x0201;
+        const uint WM_MOUSEMOVE = 0x0200;
+        const uint WM_LBUTTONUP = 0x0202;
+        const uint WM_CAPTURECHANGED = 0x0215;
+        using var profile = new TemporarySettingsProfile();
+        var store = new RecordingStore(profile.SettingsPath);
+        Rect released = Rect.Empty;
+        Size initialSize = Size.Empty;
+        WithClock((clock, _, _) =>
+        {
+            WaitForSave(clock);
+            nint visual = new WindowInteropHelper(clock).Handle;
+            nint host = InputHost(visual);
+            initialSize = NativeBounds(visual).Size;
+            clock.SetClockSize(1, null);
+            WaitForSave(clock);
+            Rect start = NativeBounds(visual);
+            Assert.AreNotEqual(initialSize, start.Size);
+            Rect work = WindowPlacement.GetWorkArea(start);
+            int writes = store.Saves.Count;
+            byte[] original = File.ReadAllBytes(profile.SettingsPath);
+            var pointer = new Point(start.Right - 8, start.Bottom - 8);
+            clock.PointerProvider = () => pointer;
+            SendMessageW(host, WM_LBUTTONDOWN, 1, 0);
+            pointer = new Point(work.Right + 4, work.Bottom + 4);
+            SendMessageW(host, WM_MOUSEMOVE, 1, 0);
+            Rect moving = NativeBounds(visual);
+            Assert.IsFalse(work.Contains(moving));
+            Assert.AreEqual(moving, NativeBounds(host));
+            Assert.IsTrue(clock.PendingSave.IsCompleted);
+            Assert.AreEqual(writes, store.Saves.Count);
+            CollectionAssert.AreEqual(original, File.ReadAllBytes(profile.SettingsPath));
+
+            SendMessageW(host, WM_LBUTTONUP, 0, 0);
+            SendMessageW(host, WM_CAPTURECHANGED, 0, 0);
+            WaitForSave(clock);
+            released = NativeBounds(visual);
+            Assert.AreEqual(released, NativeBounds(host));
+            Assert.IsTrue(work.Contains(released));
+            Assert.AreEqual(work.BottomRight, released.BottomRight);
+            Assert.AreEqual(start.Size, released.Size);
+            Assert.AreEqual(writes + 1, store.Saves.Count);
+            var saved = new SettingsStore(profile.SettingsPath).Load();
+            Assert.AreEqual(SettingsReadStatus.Valid, saved.Status);
+            Assert.AreEqual(store.Saves[^1], saved.Settings);
+            Assert.AreEqual(new SettingsPlacement(store.Saves[0].Placement.MonitorId, "Right", "Bottom",
+                0, 0, (int)released.Right, (int)released.Bottom), saved.Settings.Placement);
+        }, store);
+
+        WithClock((clock, _, _) =>
+        {
+            WaitForSave(clock);
+            nint visual = new WindowInteropHelper(clock).Handle;
+            Rect restored = NativeBounds(visual);
+            Assert.AreEqual(0, clock.ClockSizeIndex);
+            Assert.AreEqual(new Size(180, 76), clock.RequestedClockSize);
+            Assert.AreEqual(initialSize, restored.Size);
+            Assert.AreEqual(released.BottomRight, restored.BottomRight);
+            Assert.AreEqual(restored, NativeBounds(InputHost(visual)));
+        }, new SettingsStore(profile.SettingsPath));
+    }
+
+    [STATestMethod]
+    public void MissingStartupMonitorIsReplacedImmediately()
+    {
+        using var profile = new TemporarySettingsProfile();
+        var store = new RecordingStore(profile.SettingsPath);
+        ClockMonitor primary = WindowPlacement.GetMonitors().Single(m => m.IsPrimary);
+        var replacement = primary with { Id = "replacement" };
+        WithClock((clock, _, _) => WaitForSave(clock), store, monitors: () => [primary]);
+        Assert.AreEqual(primary.Id, store.Saves.Single().Placement.MonitorId);
+        WithClock((clock, _, _) =>
+        {
+            WaitForSave(clock);
+            nint visual = new WindowInteropHelper(clock).Handle;
+            Rect bounds = NativeBounds(visual);
+            Assert.IsTrue(replacement.WorkArea.Contains(bounds));
+            Assert.AreEqual(bounds, NativeBounds(InputHost(visual)));
+            Assert.AreEqual(2, store.Saves.Count);
+            Assert.AreEqual(WindowPlacement.CapturePlacement(bounds, replacement), store.Saves[1].Placement);
+            Assert.AreEqual(store.Saves[1], new SettingsStore(profile.SettingsPath).Load().Settings);
+        }, store, monitors: () => [replacement]);
+    }
+
+    [STATestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void AppliesMonitorRemovalWhileSettingsOpen(bool delayOlderWrite)
+    {
+        using var profile = new TemporarySettingsProfile();
+        var store = new RecordingStore(profile.SettingsPath);
+        ClockMonitor original = WindowPlacement.GetMonitors().Single(m => m.IsPrimary);
+        var replacement = original with { Id = "replacement" };
+        ClockMonitor[] monitors = [original];
+        WithClock((clock, menu, _) =>
+        {
+            WaitForSave(clock);
+            WatchSettings initial = store.Saves.Single();
+            Assert.AreEqual(original.Id, initial.Placement.MonitorId);
+            TaskCompletionSource? older = null;
+            if (delayOlderWrite)
+            {
+                older = store.DelayNext();
+                ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "21:59", dialog =>
+                    dialog.OpacityControl.Value = 60);
+                WaitUntil(clock, () => store.Saves.Count == 2, "Older write did not start.");
+            }
+
+            int writes = store.Saves.Count;
+            nint visual = new WindowInteropHelper(clock).Handle;
+            Size sessionSize = Size.Empty;
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, null, "09:59", dialog =>
+            {
+                dialog.ThemeControl.SelectedIndex = 1;
+                dialog.OpacityControl.Value = 35;
+                dialog.TimeFormatControl.SelectedIndex = 1;
+                dialog.TopmostControl.IsChecked = false;
+                dialog.SizeControl.SelectedIndex = 1;
+                sessionSize = NativeBounds(visual).Size;
+            }, _ =>
+            {
+                monitors = [replacement];
+                clock.QueueDisplayUpdate();
+                clock.QueueDisplayUpdate();
+            });
+            clock.Dispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
+            if (older is not null)
+            {
+                Assert.AreEqual(writes, store.Saves.Count);
+                Assert.AreEqual(initial, new SettingsStore(profile.SettingsPath).Load().Settings);
+                older.SetResult();
+            }
+
+            WaitForSave(clock);
+            Rect moved = NativeBounds(visual);
+            Assert.IsTrue(replacement.WorkArea.Contains(moved));
+            Assert.AreEqual(sessionSize, moved.Size);
+            Assert.AreEqual(moved, NativeBounds(InputHost(visual)));
+            var expected = new WatchSettings("Dark", 35, "12-hour", false,
+                WindowPlacement.CapturePlacement(moved, replacement));
+            Assert.AreEqual(writes + 1, store.Saves.Count);
+            Assert.AreEqual(expected, store.Saves[^1]);
+            Assert.AreEqual(expected, new SettingsStore(profile.SettingsPath).Load().Settings);
+
+            monitors = [original, replacement];
+            clock.QueueDisplayUpdate();
+            WaitForSave(clock);
+            Assert.AreEqual(moved, NativeBounds(visual));
+            Assert.AreEqual(moved, NativeBounds(InputHost(visual)));
+            Assert.AreEqual(writes + 1, store.Saves.Count);
+            Assert.AreEqual(expected, new SettingsStore(profile.SettingsPath).Load().Settings);
+        }, store, 21, () => monitors);
+    }
+
+    [STATestMethod]
+    public void NestedDisplayUpdateUsesLatestMonitorWithoutDuplicateWrite()
+    {
+        using var profile = new TemporarySettingsProfile();
+        var store = new RecordingStore(profile.SettingsPath);
+        WithClock((clock, _, _) =>
+        {
+            WaitForSave(clock);
+            nint visual = new WindowInteropHelper(clock).Handle;
+            var original = WindowPlacement.GetMonitors().Single(m => m.Id == store.Saves.Single().Placement.MonitorId);
+            var latest = original with { Id = "latest" };
+            bool nested = false;
+            clock.MonitorProvider = () =>
+            {
+                if (nested)
+                {
+                    return [latest];
+                }
+
+                nested = true;
+                clock.QueueDisplayUpdate();
+                return [original];
+            };
+            clock.QueueDisplayUpdate();
+            WaitForSave(clock);
+            Rect bounds = NativeBounds(visual);
+            Assert.AreEqual(bounds, NativeBounds(InputHost(visual)));
+            Assert.IsTrue(latest.WorkArea.Contains(bounds));
+            Assert.AreEqual(2, store.Saves.Count);
+            Assert.AreEqual(WindowPlacement.CapturePlacement(bounds, latest), store.Saves[1].Placement);
+            Assert.AreEqual(store.Saves[1], new SettingsStore(profile.SettingsPath).Load().Settings);
+        }, store);
+    }
+
+    [STATestMethod]
     public void CleanExitDoesNotRewriteSettings()
     {
         using var profile = new TemporarySettingsProfile();
@@ -1100,11 +1291,16 @@ public sealed class SettingsWindowTests
     }
 
     private static void WithClock(Action<MainWindow, ContextMenu, MutableTimeProvider> exercise,
-        ISettingsStore? store = null, int hour = 11)
+        ISettingsStore? store = null, int hour = 11, Func<ClockMonitor[]>? monitors = null)
     {
         var provider = new MutableTimeProvider(
             new DateTimeOffset(2026, 12, 15, hour, 59, 59, TimeSpan.Zero), TimeZoneInfo.Utc);
         var clock = store is null ? new MainWindow(provider) : new MainWindow(provider, store);
+        if (monitors is not null)
+        {
+            clock.MonitorProvider = monitors;
+        }
+
         bool closed = false;
         clock.Closed += (_, _) => closed = true;
         try
@@ -1198,7 +1394,7 @@ public sealed class SettingsWindowTests
     }
 
     private static void ExerciseDialog(MainWindow clock, ContextMenu menu, MenuItem settings,
-        bool useCloseButton, string expectedTime, Action<SettingsWindow>? onOpen = null,
+        bool? useCloseButton, string expectedTime, Action<SettingsWindow>? onOpen = null,
         Action<SettingsWindow>? beforeClose = null)
     {
         nint visual = new WindowInteropHelper(clock).Handle;
@@ -1286,7 +1482,14 @@ public sealed class SettingsWindowTests
 
                 poll.Stop();
                 beforeClose?.Invoke(dialog);
-                if (useCloseButton)
+                if (useCloseButton is null)
+                {
+                    // The queued display update must close the modal dialog before timeout.
+                    finished = true;
+                    return;
+                }
+
+                if (useCloseButton.Value)
                 {
                     Button close = FindCloseButton(dialog);
                     close.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, close));
