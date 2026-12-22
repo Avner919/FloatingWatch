@@ -111,6 +111,61 @@ public sealed class WatcherChangeDetectionTests
     }
 
     [TestMethod]
+    public void SnapshotFingerprintIsIncompleteWhenWatchedFileCannotBeRead()
+    {
+        using var tree = new TemporaryTree();
+        string root = tree.Root;
+        string sample = tree.Write("src/Sample.cs", "class Sample { int Value = 0; }");
+        string[] watch = [Path.Combine(root, "src")];
+        string stateDirectory = Path.Combine(root, "state");
+        Directory.CreateDirectory(stateDirectory);
+        var filter = new WatchedPathFilter(root, watch, DefaultExcludes, stateDirectory);
+        var fingerprint = new SnapshotFingerprint(root, watch, filter);
+        string initial = fingerprint.Compute();
+        byte[] content = File.ReadAllBytes(sample);
+
+        using (var held = new FileStream(sample, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            Assert.AreEqual(initial, fingerprint.Compute(),
+                "an unreadable watched file must not change the fingerprint.");
+            held.Write(content, 0, content.Length);
+            held.Flush();
+            Assert.AreEqual(initial, fingerprint.Compute(),
+                "a partially readable watched file must not change the fingerprint.");
+        }
+
+        Assert.AreEqual(initial, fingerprint.Compute(),
+            "after the file is released the same content must compare equal.");
+        tree.Write("src/Sample.cs", "class Sample { int Value = 1; }");
+        Assert.AreNotEqual(initial, fingerprint.Compute(),
+            "a real content change after recovery must change the fingerprint.");
+    }
+
+    [TestMethod]
+    public void RepairCoordinatorRefusesIncompleteSnapshotWithoutRunningCommand()
+    {
+        using var scenario = new WatcherRepairScenario("repair-incomplete-snapshot", repairAction: "fix");
+        WatcherConfiguration configuration = WatcherConfiguration.LoadAsync(
+            Path.Combine(scenario.Root, "watcher.json")).GetAwaiter().GetResult();
+        string fingerprint = scenario.ComputeFingerprint();
+        var coordinator = new RepairCoordinator(configuration, TimeProvider.System);
+        const string episodeId = "ep0000000001";
+
+        using var held = new FileStream(scenario.SamplePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        RepairResult result = coordinator.RepairAsync(episodeId, fingerprint, "test", [], "fix/auto-20261222-000000-" + episodeId,
+            System.Threading.CancellationToken.None).GetAwaiter().GetResult();
+
+        Assert.AreEqual(RepairOutcome.Failed, result.Outcome,
+            "an incomplete snapshot must not be treated as equality or as a change.");
+        StringAssert.Contains(result.Message ?? "", "snapshot",
+            "the failure must say that the watched snapshot could not be computed.");
+        Assert.AreEqual(0, scenario.ReadLines("repair-invocations.txt").Length,
+            "the repair command must not run on incomplete data.");
+        Assert.IsFalse(Directory.Exists(coordinator.GetWorktreePath(episodeId)),
+            "no repair worktree may be created for an incomplete snapshot.");
+    }
+
+    [TestMethod]
     public void DebouncerOpensOneWindowForABurst()
     {
         var debouncer = new Debouncer(TimeSpan.FromMilliseconds(500));

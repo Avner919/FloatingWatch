@@ -313,6 +313,61 @@ public sealed class WatcherProcessTests
         Assert.AreEqual(branchBefore, scenario.Git("branch", "--show-current"));
     }
 
+    [TestMethod]
+    public void ExclusiveWatchedFileReadFailureDoesNotOpenEpisodeUntilContentChanges()
+    {
+        using var scenario = new WatcherScenario("read-failure");
+        scenario.WriteSample("class Sample { public int Value = 1; }");
+        scenario.StartWatcher();
+        scenario.WaitForStarted();
+        string statePath = Path.Combine(scenario.Root, "artifacts", "watcher", "state.json");
+        byte[] stateBefore = File.ReadAllBytes(statePath);
+
+        using (var held = new FileStream(scenario.SamplePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            string touch = Path.Combine(scenario.Root, "src", "touch.tmp");
+            File.WriteAllText(touch, "touch");
+            File.Delete(touch);
+            WaitWithoutNewEpisode(scenario, TimeSpan.FromMilliseconds(750), 0, 0, 0,
+                "while the watched file is exclusively held");
+            CollectionAssert.AreEqual(stateBefore, File.ReadAllBytes(statePath),
+                "state.json must not be rewritten while the snapshot is incomplete.");
+        }
+
+        WaitWithoutNewEpisode(scenario, TimeSpan.FromMilliseconds(700), 0, 0, 0,
+            "after the file is released without content changes");
+
+        scenario.WriteSample("class Sample { public int Value = 2; }");
+        JsonElement closed = scenario.WaitForClosed(1);
+        Assert.AreEqual("succeeded", closed.GetProperty("outcome").GetString());
+        scenario.WaitForOutput(stdout: true, "VERIFICATION PASSED");
+        Assert.AreEqual(1, scenario.Events("episode.opened").Count,
+            "exactly one episode may open for the real content change.");
+        Assert.AreEqual(1, scenario.Events("verification.completed").Count);
+        CollectionAssert.AreEqual(new[] { "restore", "build", "test" }, scenario.ReadMarker());
+        WaitWithoutNewEpisode(scenario, TimeSpan.FromMilliseconds(400), 1, 1, 3,
+            "after the single episode for the recovered content change");
+        Assert.AreEqual(1, scenario.Events("episode.opened").Count);
+        Assert.AreEqual(1, scenario.Events("verification.completed").Count);
+        scenario.AssertStillRunning();
+    }
+
+    private static void WaitWithoutNewEpisode(WatcherScenario scenario, TimeSpan duration, int opened, int completed,
+        int markerCount, string phase)
+    {
+        var watch = Stopwatch.StartNew();
+        while (watch.Elapsed < duration)
+        {
+            Assert.AreEqual(opened, scenario.Events("episode.opened").Count,
+                $"no additional episode may open {phase}.");
+            Assert.AreEqual(completed, scenario.Events("verification.completed").Count,
+                $"no additional verification may run {phase}.");
+            Assert.AreEqual(markerCount, scenario.ReadMarker().Length,
+                $"no additional verification step may run {phase}.");
+            Thread.Sleep(50);
+        }
+    }
+
     private static int CountLinesContaining(string text, string value)
     {
         return text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
