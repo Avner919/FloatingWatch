@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
@@ -48,7 +49,12 @@ public partial class MainWindow : Window
     private Changes _dialogChanges;
     private Changes _unsaved;
     private bool _applyAfterDialog;
-    private Point _lastLocation;
+    private bool _relocating;
+    private bool _displayQueued;
+    private long _displayGeneration;
+    private Size _sessionSize = new(180, 76);
+    internal Func<ClockMonitor[]> MonitorProvider { get; set; } = WindowPlacement.GetMonitors;
+    internal Func<Point>? PointerProvider { get; set; }
 
     [Flags]
     private enum Changes
@@ -64,7 +70,7 @@ public partial class MainWindow : Window
 
     private static readonly Size[] ClockSizes = [new(180, 76), new(270, 114), new(360, 152)];
     internal int ClockSizeIndex { get; private set; }
-    internal Size RequestedClockSize => ClockSizes[ClockSizeIndex];
+    internal Size RequestedClockSize => _sessionSize;
     internal SettingsWindow? ActiveSettings { get; private set; }
 
     internal GlyphTypeface ClockTypeface { get; }
@@ -158,12 +164,9 @@ public partial class MainWindow : Window
         _inputHost = new WindowInputHost(this);
         _source.AddHook(WindowProc);
         IsVisibleChanged += OnVisibilityChanged;
-        _inputHost.ApplyRequestedSize();
+        _saves?.Initialize(_committed);
+        UpdateDisplay();
         _inputHost.SynchronizeTopmost();
-        if (_saves is not null)
-        {
-            InitializePlacement(hwnd);
-        }
 
         RefreshTime();
         _timer.Start();
@@ -189,24 +192,117 @@ public partial class MainWindow : Window
         SetAlwaysOnTop(settings.AlwaysOnTop);
     }
 
-    private void InitializePlacement(nint hwnd)
+    internal void QueueDisplayUpdate()
     {
+        _displayGeneration++;
+        if (_displayQueued || _exiting || _inputHost is null || Dispatcher.HasShutdownStarted)
+        {
+            return;
+        }
+
+        _displayQueued = true;
+        Dispatcher.InvokeAsync(() =>
+        {
+            _displayQueued = false;
+            UpdateDisplay();
+        }, DispatcherPriority.Loaded);
+    }
+
+    private void UpdateDisplay()
+    {
+        if (_exiting || _source is not { IsDisposed: false } source || _inputHost is not { } host)
+        {
+            return;
+        }
+
+        long generation = _displayGeneration;
         try
         {
-            Rect bounds = WindowPlacement.GetBounds(hwnd);
-            _initialPlacement = CapturePlacement(hwnd, bounds);
-            _lastLocation = bounds.Location;
-            _committed = CompletePlacement(_committed);
-            _saves?.Initialize(_committed);
-            if (_readStatus is SettingsReadStatus.Missing or SettingsReadStatus.RepairRequired)
+            if (host.UpdateDrag())
             {
+                return;
+            }
+
+            ClockMonitor[] monitors = MonitorProvider();
+            if (monitors.Length == 0)
+            {
+                return;
+            }
+
+            SettingsPlacement placement = _committed.Placement;
+            ClockMonitor? match = placement.MonitorId == WindowPlacement.AnchorOnly ? null :
+                monitors.FirstOrDefault(m => string.Equals(m.Id, placement.MonitorId, StringComparison.OrdinalIgnoreCase));
+            ClockMonitor target = match ?? (placement.AnchorX is int x && placement.AnchorY is int y
+                ? WindowPlacement.SelectNearestWorkArea(new Point(x, y), monitors)
+                : monitors.FirstOrDefault(m => m.IsPrimary) ?? monitors[0]);
+            if (match is null && placement.MonitorId is not null && ActiveSettings is { IsVisible: true } dialog &&
+                (placement.MonitorId != WindowPlacement.AnchorOnly || placement.AnchorX is int ax &&
+                    placement.AnchorY is int ay && !target.WorkArea.Contains(new Point(ax, ay))))
+            {
+                _relocating = true;
+                dialog.Close();
+                return;
+            }
+
+            nint hwnd = source.Handle;
+            Rect desired = WindowPlacement.RestorePlacement(placement, RequestedClockSize, target);
+            if (WindowPlacement.GetBounds(hwnd) != desired)
+            {
+                WindowPlacement.SetBounds(hwnd, desired);
+            }
+
+            target = target with { Scale = WindowPlacement.GetScale(hwnd) };
+            desired = WindowPlacement.RestorePlacement(placement, RequestedClockSize, target);
+            if (WindowPlacement.GetBounds(hwnd) != desired)
+            {
+                WindowPlacement.SetBounds(hwnd, desired);
+            }
+
+            host.Synchronize();
+            if (ActiveSettings is { IsVisible: true } settings)
+            {
+                host.PlaceSettings(settings);
+            }
+
+            if (generation != _displayGeneration || !host.TryGetSynchronizedBounds(out Rect actual) || actual != desired)
+            {
+                return;
+            }
+
+            bool first = _initialPlacement.MonitorId is null;
+            bool changed = RememberPlacement(actual, target);
+            if (_relocating || (first && _readStatus is SettingsReadStatus.Missing or SettingsReadStatus.RepairRequired) ||
+                (changed && (!first || _readStatus == SettingsReadStatus.Valid)))
+            {
+                _relocating = false;
                 RequestSave();
             }
         }
         catch (Win32Exception)
         {
-            // Retry the measurement before writing an incomplete placement.
+            // Keep the stable anchor until the next display notification.
         }
+    }
+
+    private bool RememberPlacement(Rect bounds, ClockMonitor monitor)
+    {
+        if (bounds.Width < Math.Round(_sessionSize.Width * monitor.Scale) ||
+            bounds.Height < Math.Round(_sessionSize.Height * monitor.Scale))
+        {
+            double factor = Math.Min(bounds.Width / _sessionSize.Width, bounds.Height / _sessionSize.Height) / monitor.Scale;
+            _sessionSize = new Size(_sessionSize.Width * factor, _sessionSize.Height * factor);
+        }
+
+        SettingsPlacement actual = WindowPlacement.CapturePlacement(bounds, monitor);
+        bool changed = actual != _committed.Placement;
+        if (changed && (_initialPlacement.MonitorId is not null || _readStatus != SettingsReadStatus.Unavailable))
+        {
+            _unsaved |= Changes.Placement;
+        }
+
+        _initialPlacement = actual;
+        _committed = _committed with { Placement = actual };
+        return changed;
     }
 
     private WatchSettings CompletePlacement(WatchSettings settings)
@@ -225,71 +321,35 @@ public partial class MainWindow : Window
         };
     }
 
-    private static SettingsPlacement CapturePlacement(nint hwnd, Rect bounds)
+    private bool CaptureCurrentPlacement()
     {
-        nint monitor = MonitorFromWindow(hwnd, 2);
-        var info = new MonitorInfoEx { Size = Marshal.SizeOf<MonitorInfoEx>() };
-        if (monitor == 0 || !GetMonitorInfoW(monitor, ref info) || string.IsNullOrWhiteSpace(info.Device))
+        if (_source is not { IsDisposed: false } source || _inputHost is not { } host || host.IsDragging)
         {
-            throw new Win32Exception(Marshal.GetLastPInvokeError());
-        }
-
-        double scale = WindowPlacement.GetScale(hwnd);
-        double left = bounds.Left - info.WorkLeft;
-        double right = info.WorkRight - bounds.Right;
-        double top = bounds.Top - info.WorkTop;
-        double bottom = info.WorkBottom - bounds.Bottom;
-        bool useRight = right <= left;
-        bool useTop = top <= bottom;
-        return new SettingsPlacement(info.Device, useRight ? "Right" : "Left", useTop ? "Top" : "Bottom",
-            Math.Max(0, Math.Min(left, right)) / scale, Math.Max(0, Math.Min(top, bottom)) / scale,
-            (int)(useRight ? bounds.Right : bounds.Left), (int)(useTop ? bounds.Top : bounds.Bottom));
-    }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct MonitorInfoEx
-    {
-        public int Size;
-        public int Left, Top, Right, Bottom;
-        public int WorkLeft, WorkTop, WorkRight, WorkBottom;
-        public uint Flags;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
-        public string? Device;
-    }
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    private static extern nint MonitorFromWindow(nint hwnd, uint flags);
-
-    [DllImport("user32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool GetMonitorInfoW(nint monitor, ref MonitorInfoEx info);
-
-    private void CheckPlacement(bool captureMove)
-    {
-        if (_saves is null || _source is not { IsDisposed: false } source)
-        {
-            return;
+            return false;
         }
 
         try
         {
-            Rect bounds = WindowPlacement.GetBounds(source.Handle);
-            if (_initialPlacement.MonitorId is null)
+            host.Synchronize();
+            if (!host.TryGetSynchronizedBounds(out Rect bounds))
             {
-                _initialPlacement = CapturePlacement(source.Handle, bounds);
-                _committed = CompletePlacement(_committed);
-                _saves.Initialize(_committed);
-            }
-            else if (captureMove && bounds.Location != _lastLocation)
-            {
-                _committed = _committed with { Placement = CapturePlacement(source.Handle, bounds) };
-                _unsaved |= Changes.Placement;
+                return false;
             }
 
-            _lastLocation = bounds.Location;
+            ClockMonitor[] monitors = MonitorProvider();
+            ClockMonitor? monitor = monitors.FirstOrDefault(m => m.WorkArea.Contains(bounds) &&
+                m.Id == _committed.Placement.MonitorId) ?? monitors.FirstOrDefault(m => m.WorkArea.Contains(bounds));
+            if (monitor is null)
+            {
+                return false;
+            }
+
+            RememberPlacement(bounds, monitor with { Scale = WindowPlacement.GetScale(source.Handle) });
+            return true;
         }
         catch (Win32Exception)
         {
-            // Keep the last known placement while the display is unavailable.
+            return false;
         }
     }
 
@@ -312,8 +372,15 @@ public partial class MainWindow : Window
         _committed = Merge(_committed, live, _dialogChanges);
         _unsaved |= _dialogChanges;
         _dialogChanges = Changes.None;
-        CheckPlacement(captureMove: false);
-        RequestSave();
+        if (!_relocating)
+        {
+            if (_initialPlacement.MonitorId is null)
+            {
+                CaptureCurrentPlacement();
+            }
+
+            RequestSave();
+        }
     }
 
     private void RequestSave()
@@ -324,15 +391,12 @@ public partial class MainWindow : Window
         }
     }
 
-    internal void SavePlacement()
+    internal void CommitClockPlacement()
     {
-        if (_exiting || _saves is null)
+        if (!_exiting && CaptureCurrentPlacement())
         {
-            return;
+            RequestSave();
         }
-
-        CheckPlacement(captureMove: true);
-        RequestSave();
     }
 
     private WatchSettings MergeReloadedSettings(SettingsLoadResult loaded, long version)
@@ -351,6 +415,7 @@ public partial class MainWindow : Window
         else if (!_exiting && _source is { IsDisposed: false })
         {
             ApplyPreferences(_committed);
+            QueueDisplayUpdate();
         }
 
         return _committed;
@@ -421,7 +486,11 @@ public partial class MainWindow : Window
             CommitPreferences();
         }
 
-        CheckPlacement(captureMove: true);
+        if (_initialPlacement.MonitorId is null && !_displayQueued)
+        {
+            CaptureCurrentPlacement();
+        }
+
         if (_initialPlacement.MonitorId is not null && _unsaved != Changes.None)
         {
             _saves.RequestSave(_committed, ++_version, true);
@@ -507,7 +576,6 @@ public partial class MainWindow : Window
             _clockMenu.IsEnabled = false;
             ContextMenuService.SetIsEnabled(this, false);
             _inputHost.SetEnabled(false);
-            CheckPlacement(captureMove: true);
 
             var settings = new SettingsWindow(this) { Owner = this };
             ActiveSettings = settings;
@@ -528,6 +596,12 @@ public partial class MainWindow : Window
             {
                 _applyAfterDialog = false;
                 ApplyPreferences(_committed);
+                QueueDisplayUpdate();
+            }
+
+            if (_relocating && !_exiting)
+            {
+                UpdateDisplay();
             }
 
             _inputHost?.SetEnabled(!_exiting);
@@ -547,6 +621,14 @@ public partial class MainWindow : Window
         if (message == WM_POWERBROADCAST && wParam == PBT_APMRESUMEAUTOMATIC)
         {
             Dispatcher.Invoke(OnResume);
+        }
+
+        const int WM_DISPLAYCHANGE = 0x007E;
+        const int WM_SETTINGCHANGE = 0x001A;
+        const int SPI_SETWORKAREA = 0x002F;
+        if (message == WM_DISPLAYCHANGE || (message == WM_SETTINGCHANGE && wParam == SPI_SETWORKAREA))
+        {
+            QueueDisplayUpdate();
         }
 
         _inputHost?.ProcessClockMessage(hwnd, message, wParam, ref handled);
@@ -584,6 +666,7 @@ public partial class MainWindow : Window
         }
 
         ClockSizeIndex = sizeIndex;
+        _sessionSize = ClockSizes[sizeIndex];
         if (_inputHost is null)
         {
             Width = RequestedClockSize.Width;
@@ -592,6 +675,11 @@ public partial class MainWindow : Window
         }
 
         _inputHost.ApplyRequestedSize();
+        if (!_displayQueued && !_relocating)
+        {
+            CaptureCurrentPlacement();
+        }
+
         if (settings is not null && settings != ActiveSettings)
         {
             _inputHost.PlaceSettings(settings);
