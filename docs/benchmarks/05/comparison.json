@@ -303,12 +303,110 @@
                                          "source":  "ask_user_question",
                                          "toolResultSeq":  5627
                                      },
-                        "mergedCandidateSha":  null,
-                        "mergeCommit":  null,
+                        "mergedCandidateSha":  "f385c3282544594d20dc5b50043810c2355e05cb",
+                        "mergeCommit":  "f3e746310de866acf3cf8b7bb397052fb9ed33fa",
                         "filesChanged":  [
-
+                                             {
+                                                 "status":  "A",
+                                                 "path":  "docs/benchmarks/05/solo/handoff.md"
+                                             },
+                                             {
+                                                 "status":  "M",
+                                                 "path":  "src/FloatingWatch.Core/SettingsStore.cs"
+                                             },
+                                             {
+                                                 "status":  "M",
+                                                 "path":  "src/FloatingWatch.Core/WatchSettings.cs"
+                                             },
+                                             {
+                                                 "status":  "M",
+                                                 "path":  "src/FloatingWatch/MainWindow.xaml.cs"
+                                             },
+                                             {
+                                                 "status":  "M",
+                                                 "path":  "tests/FloatingWatch.Tests/SettingsProcessTests.cs"
+                                             },
+                                             {
+                                                 "status":  "A",
+                                                 "path":  "tests/FloatingWatch.Tests/SettingsSizeTests.cs"
+                                             },
+                                             {
+                                                 "status":  "M",
+                                                 "path":  "tests/FloatingWatch.Tests/SettingsStoreTests.cs"
+                                             },
+                                             {
+                                                 "status":  "M",
+                                                 "path":  "tests/FloatingWatch.Tests/SettingsWindowTests.cs"
+                                             }
                                          ],
-                        "postIntegrationVerified":  false,
-                        "notes":  "Explicit user approval received; merge performed in task 3 after this gate."
-                    }
+                        "postIntegrationVerified":  true,
+                        "notes":  "Explicit user approval received at 2026-12-22T17:32:44.229Z; merged solo winner into main as f3e746310de866acf3cf8b7bb397052fb9ed33fa; post-merge clean archive verification passed (201/201).",
+                        "postIntegration":  {
+                                                "snapshot":  "C:\\Users\\User\\AppData\\Local\\Temp\\fw05-benchmark\\baseline\\post-merge",
+                                                "snapshotSourceCommit":  "f3e746310de866acf3cf8b7bb397052fb9ed33fa",
+                                                "archiveZipSha256":  "0c3fd4cc132e9cd612d7f7f34bf00a8299a3c9b2479ce6e7ce1f2faa7c6180f7",
+                                                "checks":  [
+                                                               {
+                                                                   "name":  "version",
+                                                                   "command":  "dotnet --version",
+                                                                   "startedAt":  "2026-12-22T17:33:23.663Z",
+                                                                   "finishedAt":  "2026-12-22T17:33:23.778Z",
+                                                                   "durationSeconds":  0.115,
+                                                                   "exitCode":  0,
+                                                                   "outputSha256":  "ded1afb7e66a8bb3b039f2913a17cc112cc4361aa1bd5bec098209debc9fefbd"
+                                                               },
+                                                               {
+                                                                   "name":  "restore",
+                                                                   "command":  "dotnet restore FloatingWatch.slnx --locked-mode --source https://api.nuget.org/v3/index.json",
+                                                                   "startedAt":  "2026-12-22T17:33:23.821Z",
+                                                                   "finishedAt":  "2026-12-22T17:33:25.418Z",
+                                                                   "durationSeconds":  1.597,
+                                                                   "exitCode":  0,
+                                                                   "outputSha256":  "f5f2acf210543cc1a8e61c0c7af2c15d1a3990cb4d8e46f8d5f05741519562f2"
+                                                               },
+                                                               {
+                                                                   "name":  "build",
+                                                                   "command":  "dotnet build FloatingWatch.slnx --no-restore -warnaserror",
+                                                                   "startedAt":  "2026-12-22T17:33:25.419Z",
+                                                                   "finishedAt":  "2026-12-22T17:33:30.843Z",
+                                                                   "durationSeconds":  5.424,
+                                                                   "exitCode":  0,
+                                                                   "outputSha256":  "601fa6d8d206454d6e185b5fb8d4b59597aa53888a366644fae5477f1f610a93"
+                                                               },
+                                                               {
+                                                                   "name":  "tests",
+                                                                   "command":  "dotnet test --solution FloatingWatch.slnx --no-build --no-restore --output Detailed",
+                                                                   "startedAt":  "2026-12-22T17:33:35.207Z",
+                                                                   "finishedAt":  "2026-12-22T17:36:49.197Z",
+                                                                   "durationSeconds":  193.99,
+                                                                   "exitCode":  0,
+                                                                   "outputSha256":  "4295c9aa55cec47ed131b1f1284415e2439d7a816f4d50134763f53f686edad9",
+                                                                   "summary":  {
+                                                                                   "total":  201,
+                                                                                   "failed":  0,
+                                                                                   "succeeded":  201,
+                                                                                   "skipped":  0,
+                                                                                   "duration":  "3m 13s 281ms"
+                                                                               }
+                                                               }
+                                                           ],
+                                                "scenarioResults":  [
+                                                                        "restore both dimensions after Exit at same DPI: ExitAndRelaunchRestoreBothSavedDimensionsAtSameDpi passed",
+                                                                        "missing/invalid half resets to 180x76 and repairs: MissingOrInvalidHalfResetsBothDimensionsAndRepairsFile, InvalidSavedSizeRepairsToStandardPresetThroughStartupSave, OneValidHalfAloneDoesNotSurviveRepair, ValidSizeIsKeptWhenAnotherFieldNeedsRepair passed",
+                                                                        "shrink fits and persists without growing: TooLargeSavedSizeIsFittedPersistedAndDoesNotGrowOnLargerScreen passed",
+                                                                        "extreme valid aspect-ratio fits persist valid DIP and survive relaunch: ExtremeAspectSizeFitsToPersistableDipAndSurvivesRelaunch (1,4096) and (4096,1) passed",
+                                                                        "save size on Settings close: ClosingClockWithOpenSettingsPersistsSelectedSize passed",
+                                                                        "save size on move: ReleasedDragPersistsClampedPlacement passed including WidthDip/HeightDip assertions",
+                                                                        "save on Exit and clean Exit does not rewrite: ExitAndRelaunchRestoreBothSavedDimensionsAtSameDpi, ExitWaitsForSettingsWrite, CleanExitDoesNotRewriteSettings passed",
+                                                                        "Unavailable merge: UnavailableLocalSizeChangeMergesWithDiskAfterReload passed",
+                                                                        "open Settings dialog syncs SizeControl after live fit: OpenSettingsSizeControlClearsPresetAfterLiveFit passed",
+                                                                        "presets and non-preset selection: DefaultIsTheStandardPresetPair, ValidNonPresetPairRoundTripsExactlyAndIsWrittenAsTwoRootNumbers, RestoredNonPresetSizeIsExactAndSizeControlHasNoFalseSelection, InclusiveBoundariesAndFractionalDipAreValid passed"
+                                                                    ],
+                                                "checksDir":  "C:\\Users\\User\\AppData\\Local\\Temp\\fw05-benchmark\\sealed\\comparison\\post-merge",
+                                                "ancestryVerified":  true,
+                                                "srcTestsDiffVsWinnerEmpty":  true,
+                                                "runtime":  "SDK 11.0.100"
+                                            }
+                    },
+    "updatedAt":  "2026-12-22T17:37:07.258Z"
 }
