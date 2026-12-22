@@ -114,6 +114,9 @@
       },
       "floatingwatch.core": {
         "type": "Project"
+      },
+      "floatingwatch.watcher": {
+        "type": "Project"
       }
     }
   }

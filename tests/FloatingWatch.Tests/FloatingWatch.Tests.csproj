@@ -10,5 +10,6 @@
   <ItemGroup>
     <ProjectReference Include="../../src/FloatingWatch.Core/FloatingWatch.Core.csproj" />
     <ProjectReference Include="../../src/FloatingWatch/FloatingWatch.csproj" />
+    <ProjectReference Include="../../src/FloatingWatch.Watcher/FloatingWatch.Watcher.csproj" />
   </ItemGroup>
 </Project>
