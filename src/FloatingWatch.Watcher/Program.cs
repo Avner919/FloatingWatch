@@ -91,11 +91,11 @@ internal static class Program
             throw new EpisodeStateException($"cannot create state directory '{stateDirectory}': {exception.Message}");
         }
 
+        beforeLock?.Invoke();
+        using WatcherProcessLock processLock = WatcherProcessLock.Acquire(stateDirectory);
         var stateStore = new EpisodeStateStore(stateDirectory, configuration.Root);
         bool stateExisted = stateStore.Exists;
         EpisodeState initialState = stateStore.Load();
-        beforeLock?.Invoke();
-        using WatcherProcessLock processLock = WatcherProcessLock.Acquire(stateDirectory);
         using var loop = new WatcherLoop(configuration, TimeProvider.System, stateStore, initialState, stateExisted);
         await loop.RunAsync(cancellationToken).ConfigureAwait(false);
         return ExitOk;

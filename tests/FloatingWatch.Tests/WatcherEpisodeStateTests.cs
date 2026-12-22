@@ -272,8 +272,12 @@ public sealed class WatcherEpisodeStateTests
         Assert.AreEqual(0, scenario.ReadMarker().Length, "no verification step may run.");
         Assert.AreEqual(0, scenario.ReadLines("repair-invocations.txt").Length, "no repair command may run.");
         Assert.IsFalse(File.Exists(scenario.JournalPath), "state loading must fail before journal creation.");
-        Assert.IsFalse(File.Exists(Path.Combine(scenario.StateDirectory, "watcher.lock")),
-            "state loading must fail before lock creation.");
+        Assert.IsTrue(File.Exists(Path.Combine(scenario.StateDirectory, "watcher.lock")),
+            "the lock file may be created before state loading fails.");
+        using (WatcherProcessLock.Acquire(scenario.StateDirectory))
+        {
+            // The lock is released when the corrupted-state startup fails.
+        }
     }
 
     [TestMethod]
