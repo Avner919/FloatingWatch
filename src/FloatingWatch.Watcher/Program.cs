@@ -28,6 +28,16 @@ internal static class Program
             Console.Error.WriteLine($"CONFIGURATION ERROR: {exception.Message}");
             return ExitUsageOrConfiguration;
         }
+        catch (EpisodeStateException exception)
+        {
+            Console.Error.WriteLine($"STATE ERROR: {exception.Message}");
+            return ExitUsageOrConfiguration;
+        }
+        catch (WatcherAlreadyRunningException)
+        {
+            Console.Error.WriteLine("WATCHER ALREADY RUNNING");
+            return ExitUsageOrConfiguration;
+        }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             Console.Error.WriteLine($"error: {exception.Message}");
@@ -50,7 +60,22 @@ internal static class Program
 
         configPath ??= Path.Combine(Environment.CurrentDirectory, "watcher.json");
         WatcherConfiguration configuration = await WatcherConfiguration.LoadAsync(configPath).ConfigureAwait(false);
-        using var loop = new WatcherLoop(configuration, TimeProvider.System);
+
+        string stateDirectory = configuration.StateDirectory;
+        try
+        {
+            Directory.CreateDirectory(stateDirectory);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new EpisodeStateException($"cannot create state directory '{stateDirectory}': {exception.Message}");
+        }
+
+        var stateStore = new EpisodeStateStore(stateDirectory, configuration.Root);
+        bool stateExisted = stateStore.Exists;
+        EpisodeState initialState = stateStore.Load();
+        using WatcherProcessLock processLock = WatcherProcessLock.Acquire(stateDirectory);
+        using var loop = new WatcherLoop(configuration, TimeProvider.System, stateStore, initialState, stateExisted);
         using var cancellation = new CancellationTokenSource();
         ConsoleCancelEventHandler handler = (_, eventArgs) =>
         {

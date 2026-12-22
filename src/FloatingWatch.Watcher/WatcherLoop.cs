@@ -25,19 +25,28 @@ internal sealed class WatcherLoop : IDisposable
     private readonly Debouncer _debouncer;
     private readonly JournalWriter _journal;
     private readonly RepairCoordinator _repairCoordinator;
+    private readonly EpisodeStateStore _stateStore;
+    private readonly EpisodeState _state;
+    private readonly bool _stateFileExisted;
     private readonly SemaphoreSlim _signal = new(0, 1);
     private readonly object _gate = new();
     private readonly List<FileSystemWatcher> _watchers = [];
     private string? _lastCheckedFingerprint;
     private bool _disposed;
 
-    public WatcherLoop(WatcherConfiguration configuration, TimeProvider timeProvider)
+    public WatcherLoop(WatcherConfiguration configuration, TimeProvider timeProvider, EpisodeStateStore stateStore,
+        EpisodeState initialState, bool stateFileExisted)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(timeProvider);
+        ArgumentNullException.ThrowIfNull(stateStore);
+        ArgumentNullException.ThrowIfNull(initialState);
         _configuration = configuration;
         _root = configuration.Root;
         _timeProvider = timeProvider;
+        _stateStore = stateStore;
+        _state = initialState;
+        _stateFileExisted = stateFileExisted;
         _filter = new WatchedPathFilter(_root, configuration.Watch, configuration.ExcludeDirectories,
             configuration.StateDirectory);
         _snapshot = new SnapshotFingerprint(_root, configuration.Watch, _filter);
@@ -51,13 +60,23 @@ internal sealed class WatcherLoop : IDisposable
         Subscribe();
         try
         {
-            _journal.Write(new
+            if (!_stateFileExisted)
             {
-                @event = "watcher.started",
-                at = Timestamp(),
-                pid = Environment.ProcessId,
-                root = _root
-            });
+                // Persist the baseline before watcher.started so any edit made after startup is compared to it.
+                string baseline = _snapshot.Compute();
+                _state.Version = 1;
+                _state.Root = _root;
+                _state.LastFingerprint = baseline;
+                _state.Episode = null;
+                SaveState();
+                _lastCheckedFingerprint = baseline;
+                WriteStarted();
+            }
+            else
+            {
+                WriteStarted();
+                await ProcessStartupAsync(cancellationToken).ConfigureAwait(false);
+            }
 
             while (!cancellationToken.IsCancellationRequested)
             {
@@ -79,6 +98,83 @@ internal sealed class WatcherLoop : IDisposable
         {
             Unsubscribe();
         }
+    }
+
+    private void WriteStarted()
+    {
+        _journal.Write(new
+        {
+            @event = "watcher.started",
+            at = Timestamp(),
+            pid = Environment.ProcessId,
+            root = _root
+        });
+    }
+
+    private async Task ProcessStartupAsync(CancellationToken cancellationToken)
+    {
+        string current = _snapshot.Compute();
+        EpisodeRecord? episode = _state.Episode;
+        if (episode is null)
+        {
+            if (string.Equals(_state.LastFingerprint, current, StringComparison.Ordinal))
+            {
+                _lastCheckedFingerprint = current;
+                return;
+            }
+
+            await RunEpisodeAsync(current, cancellationToken).ConfigureAwait(false);
+            _lastCheckedFingerprint = current;
+            return;
+        }
+
+        if (!string.Equals(_state.LastFingerprint, current, StringComparison.Ordinal))
+        {
+            if (!EpisodeStatus.IsTerminal(episode.Status))
+            {
+                WriteClosed(episode.Id, "superseded", episode.AttemptsUsed,
+                    "Superseded by a new watched snapshot while the watcher was stopped.");
+            }
+
+            await RunEpisodeAsync(current, cancellationToken).ConfigureAwait(false);
+            _lastCheckedFingerprint = current;
+            return;
+        }
+
+        if (episode.Status == EpisodeStatus.Verifying)
+        {
+            await RunEpisodeBodyAsync(episode, current, cancellationToken).ConfigureAwait(false);
+            _lastCheckedFingerprint = current;
+            return;
+        }
+
+        if (episode.Status == EpisodeStatus.Repairing)
+        {
+            RecoverInterruptedRepair(episode);
+            _lastCheckedFingerprint = current;
+            return;
+        }
+
+        // A terminal episode with the same fingerprint: neither verify nor notify again.
+        _lastCheckedFingerprint = current;
+    }
+
+    private void RecoverInterruptedRepair(EpisodeRecord episode)
+    {
+        episode.Status = EpisodeStatus.RepairExhausted;
+        episode.AttemptsUsed = 1;
+        SaveState();
+        string branch = episode.RepairBranch ?? "unknown";
+        string line = ExhaustedLine(episode.Id, branch, "unknown");
+        Console.Error.WriteLine(line);
+        Console.Error.Flush();
+        WriteClosed(episode.Id, "repair-exhausted", 1,
+            $"The repair attempt was interrupted by a watcher stop; branch={branch}. {line}");
+    }
+
+    private void SaveState()
+    {
+        _stateStore.Save(_state);
     }
 
     private void Subscribe()
@@ -205,6 +301,18 @@ internal sealed class WatcherLoop : IDisposable
     private async Task RunEpisodeAsync(string fingerprint, CancellationToken cancellationToken)
     {
         string episodeId = Guid.NewGuid().ToString("N")[..12];
+        var episode = new EpisodeRecord
+        {
+            Id = episodeId,
+            Fingerprint = fingerprint,
+            Status = EpisodeStatus.Verifying,
+            AttemptsUsed = 0,
+            RepairBranch = null,
+            RepairCommit = null
+        };
+        _state.LastFingerprint = fingerprint;
+        _state.Episode = episode;
+        SaveState();
         _journal.Write(new
         {
             @event = "episode.opened",
@@ -213,20 +321,30 @@ internal sealed class WatcherLoop : IDisposable
             fingerprint
         });
 
+        await RunEpisodeBodyAsync(episode, fingerprint, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task RunEpisodeBodyAsync(EpisodeRecord episode, string fingerprint, CancellationToken cancellationToken)
+    {
+        string episodeId = episode.Id;
         VerificationRun initial = await RunVerificationAsync(_root, cancellationToken).ConfigureAwait(false);
         WriteVerification("initial", episodeId, initial);
         if (initial.Passed)
         {
+            episode.Status = EpisodeStatus.Succeeded;
+            SaveState();
             WritePassed(episodeId);
-            WriteClosed(episodeId, "succeeded", 0, "Verification passed.");
+            WriteClosed(episodeId, "succeeded", episode.AttemptsUsed, "Verification passed.");
             return;
         }
 
         if (string.IsNullOrWhiteSpace(_configuration.Repair.Command))
         {
+            episode.Status = EpisodeStatus.VerificationFailed;
+            SaveState();
             Console.Error.WriteLine($"VERIFICATION FAILED episode={episodeId} step={initial.FailedStep ?? "none"}");
             Console.Error.Flush();
-            WriteClosed(episodeId, "verification-failed", 0,
+            WriteClosed(episodeId, "verification-failed", episode.AttemptsUsed,
                 initial.FailedStep is null
                     ? "Verification failed."
                     : $"Verification failed at step {initial.FailedStep}.");
@@ -234,16 +352,38 @@ internal sealed class WatcherLoop : IDisposable
         }
 
         string failedStepKind = initial.FailedStep ?? "unknown";
+        if (episode.AttemptsUsed >= 1)
+        {
+            episode.Status = EpisodeStatus.RepairExhausted;
+            episode.AttemptsUsed = 1;
+            SaveState();
+            string line = ExhaustedLine(episodeId, episode.RepairBranch ?? "unknown", failedStepKind);
+            Console.Error.WriteLine(line);
+            Console.Error.Flush();
+            WriteClosed(episodeId, "repair-exhausted", 1, line);
+            return;
+        }
+
         string currentFingerprint = _repairCoordinator.ComputeCurrentFingerprint();
         if (!string.Equals(currentFingerprint, fingerprint, StringComparison.Ordinal))
         {
-            WriteClosed(episodeId, "superseded", 0, "The watched snapshot changed before the repair attempt.");
+            WriteClosed(episodeId, "superseded", episode.AttemptsUsed,
+                "The watched snapshot changed before the repair attempt.");
+            _state.Episode = null;
+            SaveState();
             TriggerPendingSnapshot();
             return;
         }
 
         string branch = await _repairCoordinator.ResolveBranchNameAsync(episodeId, cancellationToken).ConfigureAwait(false);
         string worktreePath = _repairCoordinator.GetWorktreePath(episodeId);
+        episode.Status = EpisodeStatus.Repairing;
+        episode.AttemptsUsed = 1;
+        episode.RepairBranch = branch;
+        episode.RepairCommit = null;
+        _state.LastFingerprint = fingerprint;
+        SaveState();
+
         _journal.Write(new
         {
             @event = "repair.started",
@@ -273,18 +413,37 @@ internal sealed class WatcherLoop : IDisposable
         {
             WriteClosed(episodeId, "superseded", 0,
                 repair.Message ?? "The watched snapshot changed before the repair attempt.");
+            _state.Episode = null;
+            SaveState();
             TriggerPendingSnapshot();
             return;
         }
 
         if (repair.Outcome == RepairOutcome.Failed)
         {
+            episode.Status = EpisodeStatus.RepairExhausted;
+            episode.AttemptsUsed = 1;
+            episode.RepairBranch = repair.Branch ?? branch;
+            SaveState();
             string line = ExhaustedLine(episodeId, repair.Branch ?? branch, failedStepKind);
             Console.Error.WriteLine(line);
             Console.Error.Flush();
             WriteClosed(episodeId, "repair-exhausted", 1, repair.Message is null ? line : $"{line} {repair.Message}");
             return;
         }
+
+        if (repair.Outcome == RepairOutcome.Committed)
+        {
+            episode.RepairBranch = repair.Branch ?? branch;
+            episode.RepairCommit = repair.Commit;
+        }
+        else
+        {
+            episode.RepairBranch = null;
+            episode.RepairCommit = null;
+        }
+
+        SaveState();
 
         string retestDirectory = repair.RetestWorkingDirectory ?? _root;
         VerificationRun retest;
@@ -304,11 +463,17 @@ internal sealed class WatcherLoop : IDisposable
 
         if (retest.Passed)
         {
+            episode.Status = EpisodeStatus.Succeeded;
+            episode.AttemptsUsed = 1;
+            SaveState();
             WritePassed(episodeId);
             WriteClosed(episodeId, "succeeded", 1, "Verification passed after repair.");
         }
         else
         {
+            episode.Status = EpisodeStatus.RepairExhausted;
+            episode.AttemptsUsed = 1;
+            SaveState();
             string line = ExhaustedLine(episodeId, repair.Branch ?? branch, retest.FailedStep ?? "unknown");
             Console.Error.WriteLine(line);
             Console.Error.Flush();
