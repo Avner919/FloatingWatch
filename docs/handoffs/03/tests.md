@@ -55,3 +55,28 @@ SDK 11.0.100. Locked restore без ошибок и без NU1903/NU1904. Сбо
 
 - 2026-12-22 11:09 +03:00 · Оркестратор · Автоматические проверки, интерактивный запуск и сбой записи прошли на 03-04-c. Рекомендую принять `60c5c00af5f67ff6eeafc33d35047e287e6e665a`; ожидается отдельное явное решение пользователя.
 - 2026-12-22 12:21 +03:00 · Пользователь · «Одобряю Tests 60c5c00af5f67ff6eeafc33d35047e287e6e665a». Вопрос закрыт.
+
+## Интеграция в main
+
+До слияний сверены полные SHA, чистые деревья и SHA-256 архивов из снимка 03-04-c. Все три роли интегрированы по своим манифестам через `worktree.cleanup-wave`: Logic — `b54f33f`, WPF — `79bda04`, Tests — `4a2ebd3`. Итоговый HEAD: `4a2ebd364a5a5c9aabd62d41565c92c9bf83017c`. Все три временных worktree удалены этим же адаптером.
+
+Одобренные решения: Logic `3b87b17a7346fcd85e98f821a43b86608a3c7e2b`, WPF `3d3c6953411b1ef281485dcdd81805558c3e37db`, Tests `60c5c00af5f67ff6eeafc33d35047e287e6e665a`. Для каждой роли `git merge-base --is-ancestor <approvedSha> HEAD` и `git diff --exit-code <approvedSha> HEAD -- <rolePaths>` вернули 0; в истории целевой ветки присутствуют все три SHA, а файлы совпадают с принятыми кандидатами.
+
+## Чистая проверка 04-main
+
+Архив итогового HEAD: `C:\Users\User\AppData\Local\Temp\FloatingWatch-793f77c\04-main-4a2ebd364a5a5c9aabd62d41565c92c9bf83017c.zip`, SHA-256 `DBE69701C8A8B1B8E3B648CEF01EDBD4426264B1AAF6E5AD527F1214245205BB`. Он распакован в пустой каталог `C:\Users\User\AppData\Local\Temp\FloatingWatch-793f77c\04-main`, где повторены `dotnet --version` (11.0.100), locked restore, сборка с `-warnaserror`, полный тест и Debug publish.
+
+Результат: restore без NU1903/NU1904, сборка 0 предупреждений и 0 ошибок, total 109, succeeded 109, failed 0, skipped 0, duration 31,163 с. SHA-256 `OFL.txt` в исходниках, `bin` и `publish` совпал: `ABC9CC1C5D7DC6005EBFFB703055380AD7B39A159F690E16233D80F78262F82B`.
+
+Интерактивная проверка собранного exe из 04-main с новым изолированным `APPDATA` (`profile-final`):
+
+```text
+FINAL_START theme=Light opacity=100 format=24-hour topmost=True
+FINAL_CHANGED theme=Dark opacity=35 format=12-hour (09:05) topmost=Off size=270 × 114
+FINAL_SAVED theme=Dark opacity=35 format=12-hour topmost=False edge=Right/Top offsets=0/24 anchor=2560,30
+FINAL_EXIT code=0 fileUnchanged=True
+FINAL_RESTART rect=2335,30-2560,125 size=225x95 fileUnchanged=True
+FINAL_RESTORED theme=Dark opacity=35 format=12-hour (09:05) topmost=Off size=180 × 76
+```
+
+Это повторяет смену параметров через Settings, сохранение при `Close`, выход через `Exit`, повторный запуск с восстановлением четырёх параметров и позиции, сброс размера к 180 × 76 DIP при 125% и отсутствие перезаписи файла при чистом выходе и запуске. Системный профиль не затрагивался.

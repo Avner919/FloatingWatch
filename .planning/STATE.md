@@ -1,19 +1,19 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 03
-current_phase_name: Возврат к настройкам
-status: executing
-stopped_at: 03-04 Tests approved
-last_updated: "2026-12-22T09:21:36.000Z"
+current_phase: 4
+current_phase_name: Фоновая проверка изменений
+status: planning
+stopped_at: Phase 3 complete, ready to plan Phase 4
+last_updated: "2026-12-22T09:26:10.986Z"
 last_activity: 2026-12-22
-last_activity_desc: 03-04 Tests approved; integrating roles
-state_head: 3685e05a987903f57b1ca1d50cd5078e745cd8ad
+last_activity_desc: Phase 3 complete, transitioned to Phase 4
+state_head: 4a2ebd364a5a5c9aabd62d41565c92c9bf83017c
 progress:
   total_phases: 5
-  completed_phases: 2
+  completed_phases: 3
   total_plans: 12
-  completed_plans: 11
-  percent: 40
+  completed_plans: 12
+  percent: 60
 ---
 
 # Project State
@@ -23,21 +23,21 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-14)
 
 **Core value:** Часы всегда запускаются и показывают читаемое местное время там, где пользователь их оставил, если сохранённая позиция доступна.
-**Current focus:** Phase 03 — Возврат к настройкам
+**Current focus:** Phase 04 — Фоновая проверка изменений
 
 ## Current Position
 
-Phase: 03 (Возврат к настройкам) — EXECUTING
-Plan: 4 of 4
-Status: Tests approved; integrating
-Last activity: 2026-12-22 — 03-04 Tests 60c5c00 approved; integration started
+Phase: 4 — Фоновая проверка изменений
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-12-22 — Phase 3 complete, transitioned to Phase 4
 
-Progress: [████░░░░░░] 40%
+Progress: [██████░░░░] 60%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 8
+- Total plans completed: 12
 - Average duration: —
 - Total execution time: 0 h
 
@@ -47,6 +47,7 @@ Progress: [████░░░░░░] 40%
 |-------|-------|-------|----------|
 | 1 | 4 | - | - |
 | 2 | 4 | - | - |
+| 3 | 4 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: —
@@ -62,6 +63,8 @@ Progress: [████░░░░░░] 40%
 - Один фоновый процесс делает максимум одну попытку исправления на изменение.
 - До этапа 5 не сохранять ширину и высоту в `%APPDATA%\WinWatch\settings.json`. Обе реализации SAVE-04 должны начинаться с одного коммита.
 - На этапе 5 после обоих замеров добавить RUN-01. В одном сеансе пользователя Windows может работать только одна копия часов. Затраты на эту функцию исключить из сравнения.
+- Позиция хранится одной привязкой к устойчивому ID монитора: выбранные края, отступы в DIP и точка пересечения краёв; размер и индекс пресета в JSON не входят. При равных отступах выбираются Left/Top, при равном расстоянии — основной экран, затем ID и координаты.
+- Настройки из `%APPDATA%\WinWatch\settings.json` восстанавливаются и исправляются без резервной копии; запись атомарная, последняя попытка выхода ожидается до закрытия. Уведомление о сбое не перехватывает фокус.
 
 ### Pending Todos
 
@@ -69,8 +72,8 @@ Progress: [████░░░░░░] 40%
 
 ### Blockers/Concerns
 
-- Этап 1 можно планировать. При первой сборке проверить доступность SDK, обнаружение тестов и запуск без установленного Comforter.
 - До измерений подтвердить учёт токенов всех ролей, оркестрации, ревью и фоновых исправлений. Фактических результатов пока нет.
+- Ручные сценарии из `docs/handoffs/03/wpf.md` (интерактивное отключение монитора, масштабы помимо 125%) не подтверждены отдельными наблюдениями; автоматические проверки и запуски на двух экранах 125% прошли.
 
 ## Deferred Items
 
@@ -80,6 +83,6 @@ Progress: [████░░░░░░] 40%
 
 ## Session Continuity
 
-Last session: 2026-12-22T09:21:36.000Z
-Stopped at: 03-04 Tests approved (60c5c00); integrating Logic, WPF and Tests
-Resume file: .planning/phases/03-vozvrat-k-nastroykam/03-04-PLAN.md
+Last session: 2026-12-22T09:26:10.986Z
+Stopped at: Phase 3 complete, ready to plan Phase 4
+Resume file: .planning/phases/03-vozvrat-k-nastroykam/03-VERIFICATION.md
