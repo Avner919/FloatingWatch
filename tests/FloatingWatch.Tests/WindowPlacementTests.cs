@@ -1,4 +1,6 @@
+using System;
 using System.Windows;
+using FloatingWatch.Core;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace FloatingWatch.Tests;
@@ -91,6 +93,70 @@ public sealed class WindowPlacementTests
             Assert.IsTrue(settings.Width > 0 && settings.Height > 0);
             Assert.IsTrue(work.Contains(settings), $"Settings {settings} exceeds {work}.");
             Assert.IsFalse(clock.IntersectsWith(settings), $"Clock {clock} overlaps Settings {settings}.");
+        }
+    }
+
+    [TestMethod]
+    public void RestoresPlacementUsingNearestEdges()
+    {
+        var monitor = new ClockMonitor("left", new Rect(-2560, -200, 2560, 1440), 2, false);
+        var bounds = new Rect(-588, 980, 540, 228);
+        SettingsPlacement placement = WindowPlacement.CapturePlacement(bounds, monitor);
+        Assert.AreEqual(new SettingsPlacement("left", "Right", "Bottom", 24, 16, -48, 1208), placement);
+        Assert.AreEqual(bounds, WindowPlacement.RestorePlacement(placement, new Size(270, 114), monitor));
+
+        var changed = monitor with { WorkArea = new Rect(-1920, -240, 1920, 1040), Scale = 1 };
+        Assert.AreEqual(new Rect(-204, 708, 180, 76),
+            WindowPlacement.RestorePlacement(placement, new Size(180, 76), changed));
+        Assert.AreEqual(new Rect(-408, 1056, 360, 152),
+            WindowPlacement.RestorePlacement(placement, new Size(180, 76), monitor));
+
+        var centered = new Rect(-1460, 444, 360, 152);
+        Assert.AreEqual(new SettingsPlacement("left", "Left", "Top", 550, 322, -1460, 444),
+            WindowPlacement.CapturePlacement(centered, monitor));
+    }
+
+    [TestMethod]
+    public void RestoredPlacementFitsSmallerWorkAreaProportionally()
+    {
+        var monitor = new ClockMonitor("small", new Rect(-300, -100, 300, 900), 2, true);
+        var placement = new SettingsPlacement("small", "Right", "Bottom", 500, 600, -10, 800);
+        Rect restored = WindowPlacement.RestorePlacement(placement, new Size(360, 152), monitor);
+        Assert.IsTrue(monitor.WorkArea.Contains(restored));
+        Assert.AreEqual(monitor.WorkArea.Location, restored.Location);
+        Assert.AreEqual(300.0, restored.Width);
+        Assert.AreEqual(300.0 * 152 / 360, restored.Height, 1.0);
+    }
+
+    [TestMethod]
+    public void SelectsNearestWorkAreaByDistanceThenPrimaryAndStableIdentity()
+    {
+        var left = new ClockMonitor("A", new Rect(-2100, -100, 2000, 1000), 2, false);
+        var right = new ClockMonitor("B", new Rect(100, 0, 800, 600), 1, true);
+        Assert.AreEqual(left, WindowPlacement.SelectNearestWorkArea(new Point(-90, 300), [right, left]));
+        Assert.AreEqual(right, WindowPlacement.SelectNearestWorkArea(new Point(0, 300), [left, right]));
+        Assert.AreEqual(left, WindowPlacement.SelectNearestWorkArea(new Point(0, -90), [right, left]));
+        var secondary = right with { IsPrimary = false };
+        Assert.AreEqual(left, WindowPlacement.SelectNearestWorkArea(new Point(0, 300), [secondary, left]));
+        Assert.AreEqual(left, WindowPlacement.SelectNearestWorkArea(new Point(0, 300), [left, secondary]));
+    }
+
+    [TestMethod]
+    [DataRow(1, 2)]
+    [DataRow(2, 1)]
+    public void PreservesRelativeGrabPointAcrossDpi(int from, int to)
+    {
+        var grab = new Point(0.963, 0.917);
+        var pointer = new Point(-37, -109);
+        foreach (int scale in new[] { from, to, to, from })
+        {
+            var size = new Size(180 * scale, 76 * scale);
+            Rect bounds = WindowInputHost.AtPointer(pointer, size, grab);
+            Assert.AreEqual(size, bounds.Size);
+            Assert.AreEqual(Math.Round(pointer.X - grab.X * size.Width), bounds.Left);
+            Assert.AreEqual(Math.Round(pointer.Y - grab.Y * size.Height), bounds.Top);
+            Assert.AreEqual(pointer.X, bounds.Left + bounds.Width * grab.X, 1.0);
+            Assert.AreEqual(pointer.Y, bounds.Top + bounds.Height * grab.Y, 1.0);
         }
     }
 
