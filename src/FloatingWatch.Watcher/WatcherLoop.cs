@@ -1,12 +1,18 @@
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
 
 namespace FloatingWatch.Watcher;
 
-internal sealed record StepResult(string Kind, int? ExitCode, bool TimedOut, long DurationMs, string OutputTail);
+internal sealed record StepResult(
+    string Kind,
+    bool Started,
+    int? ExitCode,
+    bool TimedOut,
+    long DurationMs,
+    string OutputTail,
+    string StandardOutputTail,
+    string StandardErrorTail);
 
 internal sealed class WatcherLoop : IDisposable
 {
@@ -18,6 +24,7 @@ internal sealed class WatcherLoop : IDisposable
     private readonly SnapshotFingerprint _snapshot;
     private readonly Debouncer _debouncer;
     private readonly JournalWriter _journal;
+    private readonly RepairCoordinator _repairCoordinator;
     private readonly SemaphoreSlim _signal = new(0, 1);
     private readonly object _gate = new();
     private readonly List<FileSystemWatcher> _watchers = [];
@@ -36,6 +43,7 @@ internal sealed class WatcherLoop : IDisposable
         _snapshot = new SnapshotFingerprint(_root, configuration.Watch, _filter);
         _debouncer = new Debouncer(TimeSpan.FromMilliseconds(configuration.DebounceMilliseconds));
         _journal = new JournalWriter(configuration.StateDirectory);
+        _repairCoordinator = new RepairCoordinator(configuration, timeProvider);
     }
 
     public async Task RunAsync(CancellationToken cancellationToken)
@@ -142,6 +150,11 @@ internal sealed class WatcherLoop : IDisposable
             return;
         }
 
+        TriggerPendingSnapshot();
+    }
+
+    private void TriggerPendingSnapshot()
+    {
         lock (_gate)
         {
             _debouncer.RecordEvent(_timeProvider.GetUtcNow());
@@ -200,14 +213,120 @@ internal sealed class WatcherLoop : IDisposable
             fingerprint
         });
 
+        VerificationRun initial = await RunVerificationAsync(_root, cancellationToken).ConfigureAwait(false);
+        WriteVerification("initial", episodeId, initial);
+        if (initial.Passed)
+        {
+            WritePassed(episodeId);
+            WriteClosed(episodeId, "succeeded", 0, "Verification passed.");
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_configuration.Repair.Command))
+        {
+            Console.Error.WriteLine($"VERIFICATION FAILED episode={episodeId} step={initial.FailedStep ?? "none"}");
+            Console.Error.Flush();
+            WriteClosed(episodeId, "verification-failed", 0,
+                initial.FailedStep is null
+                    ? "Verification failed."
+                    : $"Verification failed at step {initial.FailedStep}.");
+            return;
+        }
+
+        string failedStepKind = initial.FailedStep ?? "unknown";
+        string currentFingerprint = _repairCoordinator.ComputeCurrentFingerprint();
+        if (!string.Equals(currentFingerprint, fingerprint, StringComparison.Ordinal))
+        {
+            WriteClosed(episodeId, "superseded", 0, "The watched snapshot changed before the repair attempt.");
+            TriggerPendingSnapshot();
+            return;
+        }
+
+        string branch = await _repairCoordinator.ResolveBranchNameAsync(episodeId, cancellationToken).ConfigureAwait(false);
+        string worktreePath = _repairCoordinator.GetWorktreePath(episodeId);
+        _journal.Write(new
+        {
+            @event = "repair.started",
+            at = Timestamp(),
+            episodeId,
+            branch,
+            worktree = worktreePath,
+            timeoutSeconds = _configuration.Repair.TimeoutSeconds
+        });
+
+        RepairResult repair = await _repairCoordinator.RepairAsync(episodeId, fingerprint, failedStepKind,
+            initial.Results, branch, cancellationToken).ConfigureAwait(false);
+        _journal.Write(new
+        {
+            @event = "repair.finished",
+            at = Timestamp(),
+            episodeId,
+            outcome = OutcomeName(repair.Outcome),
+            branch = repair.Branch,
+            commit = repair.Commit,
+            exitCode = repair.CommandExitCode,
+            timedOut = repair.CommandTimedOut,
+            message = repair.Message
+        });
+
+        if (repair.Outcome == RepairOutcome.SnapshotChanged)
+        {
+            WriteClosed(episodeId, "superseded", 0,
+                repair.Message ?? "The watched snapshot changed before the repair attempt.");
+            TriggerPendingSnapshot();
+            return;
+        }
+
+        if (repair.Outcome == RepairOutcome.Failed)
+        {
+            string line = ExhaustedLine(episodeId, repair.Branch ?? branch, failedStepKind);
+            Console.Error.WriteLine(line);
+            Console.Error.Flush();
+            WriteClosed(episodeId, "repair-exhausted", 1, repair.Message is null ? line : $"{line} {repair.Message}");
+            return;
+        }
+
+        string retestDirectory = repair.RetestWorkingDirectory ?? _root;
+        VerificationRun retest;
+        try
+        {
+            retest = await RunVerificationAsync(retestDirectory, cancellationToken).ConfigureAwait(false);
+            WriteVerification("after-repair", episodeId, retest);
+        }
+        finally
+        {
+            if (repair.Outcome == RepairOutcome.Committed && repair.WorktreePath is not null)
+            {
+                await _repairCoordinator.RemoveWorktreeAsync(repair.WorktreePath, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+        }
+
+        if (retest.Passed)
+        {
+            WritePassed(episodeId);
+            WriteClosed(episodeId, "succeeded", 1, "Verification passed after repair.");
+        }
+        else
+        {
+            string line = ExhaustedLine(episodeId, repair.Branch ?? branch, retest.FailedStep ?? "unknown");
+            Console.Error.WriteLine(line);
+            Console.Error.Flush();
+            WriteClosed(episodeId, "repair-exhausted", 1, line);
+        }
+    }
+
+    private async Task<VerificationRun> RunVerificationAsync(string workingDirectory,
+        CancellationToken cancellationToken)
+    {
         var results = new List<StepResult>();
         bool passed = true;
         string? failedStep = null;
         foreach (VerificationStep step in _configuration.Verification.Steps)
         {
-            StepResult result = await ExecuteStepAsync(step, _root, cancellationToken).ConfigureAwait(false);
+            StepResult result = await ExecuteStepAsync(step, workingDirectory, cancellationToken).ConfigureAwait(false);
             results.Add(result);
-            if (result.TimedOut || result.ExitCode != 0)
+            if (!result.Started || result.TimedOut || result.ExitCode != 0)
             {
                 passed = false;
                 failedStep = step.Kind;
@@ -220,13 +339,36 @@ internal sealed class WatcherLoop : IDisposable
             passed = false;
         }
 
-        var steps = results.Select(result => new
+        return new VerificationRun(passed, failedStep, results);
+    }
+
+    private async Task<StepResult> ExecuteStepAsync(VerificationStep step, string workingDirectory,
+        CancellationToken cancellationToken)
+    {
+        ProcessCommandResult command = await ProcessCommand.RunAsync(step.Executable, step.Arguments,
+            workingDirectory, null, TimeSpan.FromSeconds(step.TimeoutSeconds), cancellationToken).ConfigureAwait(false);
+        string combined = command.StandardOutput + command.StandardError;
+        if (combined.Length > MaximumOutputTail)
+        {
+            combined = combined[^MaximumOutputTail..];
+        }
+
+        return new StepResult(step.Kind, command.Started, command.Started ? command.ExitCode : null,
+            command.TimedOut, command.DurationMs, combined, command.StandardOutput, command.StandardError);
+    }
+
+    private void WriteVerification(string check, string episodeId, VerificationRun run)
+    {
+        var steps = run.Results.Select(result => new
         {
             kind = result.Kind,
+            started = result.Started,
             exitCode = result.ExitCode,
             timedOut = result.TimedOut,
             durationMs = result.DurationMs,
-            outputTail = result.OutputTail
+            outputTail = result.OutputTail,
+            stdoutTail = result.StandardOutputTail,
+            stderrTail = result.StandardErrorTail
         }).ToArray();
 
         _journal.Write(new
@@ -234,181 +376,47 @@ internal sealed class WatcherLoop : IDisposable
             @event = "verification.completed",
             at = Timestamp(),
             episodeId,
-            check = "initial",
-            passed,
-            failedStep,
+            check,
+            passed = run.Passed,
+            failedStep = run.FailedStep,
             steps
         });
-
-        if (passed)
-        {
-            Console.Out.WriteLine($"VERIFICATION PASSED episode={episodeId}");
-            Console.Out.Flush();
-            _journal.Write(new
-            {
-                @event = "episode.closed",
-                at = Timestamp(),
-                episodeId,
-                outcome = "succeeded",
-                attemptsUsed = 0,
-                message = "Verification passed."
-            });
-        }
-        else
-        {
-            Console.Error.WriteLine($"VERIFICATION FAILED episode={episodeId} step={failedStep ?? "none"}");
-            Console.Error.Flush();
-            _journal.Write(new
-            {
-                @event = "episode.closed",
-                at = Timestamp(),
-                episodeId,
-                outcome = "verification-failed",
-                attemptsUsed = 0,
-                message = failedStep is null ? "Verification failed." : $"Verification failed at step {failedStep}."
-            });
-        }
     }
 
-    private async Task<StepResult> ExecuteStepAsync(VerificationStep step, string workingDirectory,
-        CancellationToken cancellationToken)
+    private void WritePassed(string episodeId)
     {
-        long startedTimestamp = _timeProvider.GetTimestamp();
-        var startInfo = new ProcessStartInfo(step.Executable)
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            WorkingDirectory = workingDirectory,
-            CreateNoWindow = true
-        };
-        foreach (string argument in step.Arguments)
-        {
-            startInfo.ArgumentList.Add(argument);
-        }
-
-        using var process = new Process { StartInfo = startInfo };
-        var tail = new OutputTail(MaximumOutputTail);
-        var stdoutDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var stderrDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        process.OutputDataReceived += (_, eventArgs) =>
-        {
-            if (eventArgs.Data is null)
-            {
-                stdoutDone.TrySetResult();
-            }
-            else
-            {
-                tail.Append(eventArgs.Data);
-            }
-        };
-        process.ErrorDataReceived += (_, eventArgs) =>
-        {
-            if (eventArgs.Data is null)
-            {
-                stderrDone.TrySetResult();
-            }
-            else
-            {
-                tail.Append(eventArgs.Data);
-            }
-        };
-
-        bool timedOut = false;
-        int? exitCode = null;
-        string? startFailure = null;
-        try
-        {
-            if (!process.Start())
-            {
-                startFailure = "the step process was not started";
-            }
-            else
-            {
-                process.BeginOutputReadLine();
-                process.BeginErrorReadLine();
-                using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                timeoutSource.CancelAfter(TimeSpan.FromSeconds(step.TimeoutSeconds));
-                try
-                {
-                    await process.WaitForExitAsync(timeoutSource.Token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    if (cancellationToken.IsCancellationRequested)
-                    {
-                        KillProcessTree(process);
-                        throw;
-                    }
-
-                    timedOut = true;
-                    KillProcessTree(process);
-                    try
-                    {
-                        await process.WaitForExitAsync(CancellationToken.None)
-                            .WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-                    }
-                    catch (TimeoutException)
-                    {
-                    }
-                    catch (InvalidOperationException)
-                    {
-                    }
-                }
-
-                try
-                {
-                    exitCode = process.ExitCode;
-                }
-                catch (InvalidOperationException)
-                {
-                    exitCode = null;
-                }
-
-                await Task.WhenAny(Task.WhenAll(stdoutDone.Task, stderrDone.Task),
-                    Task.Delay(TimeSpan.FromSeconds(2), _timeProvider, CancellationToken.None)).ConfigureAwait(false);
-            }
-        }
-        catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or IOException)
-        {
-            startFailure = exception.Message;
-        }
-
-        long durationMilliseconds = (long)Math.Round(_timeProvider.GetElapsedTime(startedTimestamp).TotalMilliseconds);
-        string outputTail = tail.ToString();
-        if (startFailure is not null)
-        {
-            outputTail = outputTail.Length == 0 ? startFailure : outputTail + "\n" + startFailure;
-            if (outputTail.Length > MaximumOutputTail)
-            {
-                outputTail = outputTail[^MaximumOutputTail..];
-            }
-
-            return new StepResult(step.Kind, null, false, durationMilliseconds, outputTail);
-        }
-
-        return new StepResult(step.Kind, timedOut && exitCode is null ? null : exitCode ?? -1, timedOut,
-            durationMilliseconds, outputTail);
+        Console.Out.WriteLine($"VERIFICATION PASSED episode={episodeId}");
+        Console.Out.Flush();
     }
 
-    private static void KillProcessTree(Process process)
+    private void WriteClosed(string episodeId, string outcome, int attemptsUsed, string message)
     {
-        try
+        _journal.Write(new
         {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-            }
-        }
-        catch (InvalidOperationException)
+            @event = "episode.closed",
+            at = Timestamp(),
+            episodeId,
+            outcome,
+            attemptsUsed,
+            message
+        });
+    }
+
+    private static string ExhaustedLine(string episodeId, string branch, string failedStep)
+    {
+        return $"REPAIR EXHAUSTED episode={episodeId} branch={branch} step={failedStep}";
+    }
+
+    private static string OutcomeName(RepairOutcome outcome)
+    {
+        return outcome switch
         {
-        }
-        catch (Win32Exception)
-        {
-        }
-        catch (NotSupportedException)
-        {
-        }
+            RepairOutcome.Committed => "committed",
+            RepairOutcome.NoChange => "no-change",
+            RepairOutcome.Failed => "failed",
+            RepairOutcome.SnapshotChanged => "snapshot-changed",
+            _ => "failed"
+        };
     }
 
     private string Timestamp()
@@ -444,38 +452,7 @@ internal sealed class WatcherLoop : IDisposable
         _journal.Dispose();
     }
 
-    private sealed class OutputTail
-    {
-        private readonly int _maximumLength;
-        private readonly StringBuilder _builder = new();
-        private readonly object _gate = new();
-
-        public OutputTail(int maximumLength)
-        {
-            _maximumLength = maximumLength;
-        }
-
-        public void Append(string line)
-        {
-            lock (_gate)
-            {
-                _builder.Append(line).Append('\n');
-                int excess = _builder.Length - _maximumLength;
-                if (excess > 0)
-                {
-                    _builder.Remove(0, excess);
-                }
-            }
-        }
-
-        public override string ToString()
-        {
-            lock (_gate)
-            {
-                return _builder.ToString();
-            }
-        }
-    }
+    private sealed record VerificationRun(bool Passed, string? FailedStep, List<StepResult> Results);
 }
 
 internal sealed class JournalWriter : IDisposable
