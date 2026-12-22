@@ -23,6 +23,8 @@ public partial class MainWindow : Window
     private const double GlyphPadding = 2;
     private const double DesignHeight = 76;
     private const double DesignEmSize = 100;
+    private const double MinimumClockDip = 1;
+    private const double MaximumClockDip = 4096;
     private const int WM_POWERBROADCAST = 0x0218;
     private const int PBT_APMRESUMEAUTOMATIC = 0x0012;
     private const int GWL_EXSTYLE = -20;
@@ -212,6 +214,15 @@ public partial class MainWindow : Window
         ClockSizeIndex = FindClockSizeIndex(size);
     }
 
+    private void SyncActiveSizeControl()
+    {
+        if (ActiveSettings is { IsVisible: true } settings &&
+            settings.SizeControl.SelectedIndex != ClockSizeIndex)
+        {
+            settings.SizeControl.SelectedIndex = ClockSizeIndex;
+        }
+    }
+
     internal void QueueDisplayUpdate()
     {
         _displayGeneration++;
@@ -311,7 +322,12 @@ public partial class MainWindow : Window
             bounds.Height < Math.Round(_sessionSize.Height * monitor.Scale))
         {
             double factor = Math.Min(bounds.Width / _sessionSize.Width, bounds.Height / _sessionSize.Height) / monitor.Scale;
-            Size fitted = new(_sessionSize.Width * factor, _sessionSize.Height * factor);
+            // FitClockSize clamps physical pixels to at least 1 px independently, so
+            // an extreme aspect ratio can re-derive a DIP value below 1. The saved
+            // pair must stay inside the range SettingsStore accepts on the next start.
+            Size fitted = new(
+                Math.Clamp(_sessionSize.Width * factor, MinimumClockDip, MaximumClockDip),
+                Math.Clamp(_sessionSize.Height * factor, MinimumClockDip, MaximumClockDip));
             if (fitted != _sessionSize)
             {
                 _sessionSize = fitted;
@@ -320,6 +336,7 @@ public partial class MainWindow : Window
                 if (IsSettingsOpen)
                 {
                     _dialogChanges |= Changes.Size;
+                    SyncActiveSizeControl();
                 }
                 else
                 {
@@ -747,10 +764,7 @@ public partial class MainWindow : Window
             RequestSave();
         }
 
-        if (settings is not null && settings == ActiveSettings && settings.SizeControl.SelectedIndex != ClockSizeIndex)
-        {
-            settings.SizeControl.SelectedIndex = ClockSizeIndex;
-        }
+        SyncActiveSizeControl();
     }
 
     internal void SetAlwaysOnTop(bool enabled)
