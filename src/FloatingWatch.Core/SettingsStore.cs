@@ -93,13 +93,28 @@ public sealed class SettingsStore : ISettingsStore
             HorizontalOffsetDip: not null, VerticalOffsetDip: not null,
             AnchorX: not null, AnchorY: not null
         };
+
+        // The clock size is valid only as a complete pair of finite DIP values in
+        // [1, 4096]. A missing or unusable half resets both dimensions together.
+        double widthDip = defaults.WidthDip;
+        double heightDip = defaults.HeightDip;
+        bool validSize = ReadDip(fields.GetValueOrDefault("widthDip"), out widthDip) &
+            ReadDip(fields.GetValueOrDefault("heightDip"), out heightDip);
+        if (!validSize)
+        {
+            widthDip = defaults.WidthDip;
+            heightDip = defaults.HeightDip;
+        }
+
         var settings = new WatchSettings(
             validTheme ? theme! : defaults.Theme,
             percent,
             validFormat ? format! : defaults.TimeFormat,
             validTopmost ? topmost.GetBoolean() : defaults.AlwaysOnTop,
-            placement);
-        bool valid = validTheme && validOpacity && validFormat && validTopmost && validPlacement;
+            placement,
+            widthDip,
+            heightDip);
+        bool valid = validTheme && validOpacity && validFormat && validTopmost && validPlacement && validSize;
         return new(valid ? SettingsReadStatus.Valid : SettingsReadStatus.RepairRequired, settings);
     }
 
@@ -149,6 +164,13 @@ public sealed class SettingsStore : ISettingsStore
     private static int? ReadAnchor(JsonElement element) =>
         element.ValueKind == JsonValueKind.Number && element.TryGetInt32(out int value) ? value : null;
 
+    private static bool ReadDip(JsonElement element, out double value)
+    {
+        value = 0;
+        return element.ValueKind == JsonValueKind.Number && element.TryGetDouble(out value) &&
+            double.IsFinite(value) && value >= 1 && value <= 4096;
+    }
+
     public Task SaveAsync(WatchSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
@@ -191,6 +213,8 @@ public sealed class SettingsStore : ISettingsStore
                     digitOpacity = settings.DigitOpacity,
                     timeFormat = settings.TimeFormat,
                     alwaysOnTop = settings.AlwaysOnTop,
+                    widthDip = settings.WidthDip,
+                    heightDip = settings.HeightDip,
                     placement = new
                     {
                         monitorId = placement.MonitorId,

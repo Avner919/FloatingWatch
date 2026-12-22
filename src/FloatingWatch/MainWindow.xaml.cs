@@ -59,7 +59,7 @@ public partial class MainWindow : Window
     [Flags]
     private enum Changes
     {
-        None = 0, Theme = 1, Opacity = 2, Format = 4, Topmost = 8, Placement = 16
+        None = 0, Theme = 1, Opacity = 2, Format = 4, Topmost = 8, Placement = 16, Size = 32
     }
 
     internal Task PendingSave => _exitTask ?? _saves?.PendingSave ?? Task.CompletedTask;
@@ -190,6 +190,26 @@ public partial class MainWindow : Window
         SetDigitOpacity(settings.DigitOpacity);
         SetTimeFormat(settings.TimeFormat == "12-hour");
         SetAlwaysOnTop(settings.AlwaysOnTop);
+        ApplySessionSize(new Size(settings.WidthDip, settings.HeightDip));
+    }
+
+    private static int FindClockSizeIndex(Size size)
+    {
+        for (int index = 0; index < ClockSizes.Length; index++)
+        {
+            if (ClockSizes[index] == size)
+            {
+                return index;
+            }
+        }
+
+        return -1;
+    }
+
+    private void ApplySessionSize(Size size)
+    {
+        _sessionSize = size;
+        ClockSizeIndex = FindClockSizeIndex(size);
     }
 
     internal void QueueDisplayUpdate()
@@ -286,11 +306,30 @@ public partial class MainWindow : Window
 
     private bool RememberPlacement(Rect bounds, ClockMonitor monitor)
     {
+        bool sizeChanged = false;
         if (bounds.Width < Math.Round(_sessionSize.Width * monitor.Scale) ||
             bounds.Height < Math.Round(_sessionSize.Height * monitor.Scale))
         {
             double factor = Math.Min(bounds.Width / _sessionSize.Width, bounds.Height / _sessionSize.Height) / monitor.Scale;
-            _sessionSize = new Size(_sessionSize.Width * factor, _sessionSize.Height * factor);
+            Size fitted = new(_sessionSize.Width * factor, _sessionSize.Height * factor);
+            if (fitted != _sessionSize)
+            {
+                _sessionSize = fitted;
+                ClockSizeIndex = FindClockSizeIndex(fitted);
+                sizeChanged = true;
+                if (IsSettingsOpen)
+                {
+                    _dialogChanges |= Changes.Size;
+                }
+                else
+                {
+                    _committed = _committed with { WidthDip = fitted.Width, HeightDip = fitted.Height };
+                    if (_initialPlacement.MonitorId is not null || _readStatus != SettingsReadStatus.Unavailable)
+                    {
+                        _unsaved |= Changes.Size;
+                    }
+                }
+            }
         }
 
         SettingsPlacement actual = WindowPlacement.CapturePlacement(bounds, monitor);
@@ -302,7 +341,7 @@ public partial class MainWindow : Window
 
         _initialPlacement = actual;
         _committed = _committed with { Placement = actual };
-        return changed;
+        return changed || sizeChanged;
     }
 
     private WatchSettings CompletePlacement(WatchSettings settings)
@@ -358,7 +397,9 @@ public partial class MainWindow : Window
         changes.HasFlag(Changes.Opacity) ? local.DigitOpacity : disk.DigitOpacity,
         changes.HasFlag(Changes.Format) ? local.TimeFormat : disk.TimeFormat,
         changes.HasFlag(Changes.Topmost) ? local.AlwaysOnTop : disk.AlwaysOnTop,
-        changes.HasFlag(Changes.Placement) ? local.Placement : disk.Placement);
+        changes.HasFlag(Changes.Placement) ? local.Placement : disk.Placement,
+        changes.HasFlag(Changes.Size) ? local.WidthDip : disk.WidthDip,
+        changes.HasFlag(Changes.Size) ? local.HeightDip : disk.HeightDip);
 
     private void CommitPreferences()
     {
@@ -368,7 +409,8 @@ public partial class MainWindow : Window
         }
 
         var live = new WatchSettings(UseDarkTheme ? "Dark" : "Light", DigitOpacityPercent,
-            Use12Hour ? "12-hour" : "24-hour", Topmost, _committed.Placement);
+            Use12Hour ? "12-hour" : "24-hour", Topmost, _committed.Placement,
+            _sessionSize.Width, _sessionSize.Height);
         _committed = Merge(_committed, live, _dialogChanges);
         _unsaved |= _dialogChanges;
         _dialogChanges = Changes.None;
@@ -665,8 +707,23 @@ public partial class MainWindow : Window
             throw new ArgumentOutOfRangeException(nameof(sizeIndex));
         }
 
+        Size requested = ClockSizes[sizeIndex];
+        bool changed = requested != _sessionSize;
+        _sessionSize = requested;
         ClockSizeIndex = sizeIndex;
-        _sessionSize = ClockSizes[sizeIndex];
+        if (changed)
+        {
+            if (IsSettingsOpen)
+            {
+                _dialogChanges |= Changes.Size;
+            }
+            else
+            {
+                _committed = _committed with { WidthDip = requested.Width, HeightDip = requested.Height };
+                _unsaved |= Changes.Size;
+            }
+        }
+
         if (_inputHost is null)
         {
             Width = RequestedClockSize.Width;
@@ -683,6 +740,16 @@ public partial class MainWindow : Window
         if (settings is not null && settings != ActiveSettings)
         {
             _inputHost.PlaceSettings(settings);
+        }
+
+        if (changed && !IsSettingsOpen)
+        {
+            RequestSave();
+        }
+
+        if (settings is not null && settings == ActiveSettings && settings.SizeControl.SelectedIndex != ClockSizeIndex)
+        {
+            settings.SizeControl.SelectedIndex = ClockSizeIndex;
         }
     }
 
