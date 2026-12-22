@@ -2,12 +2,12 @@
 gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: Восстановление размера и сравнение запусков
-status: paused
-stopped_at: 05-03 complete; token-accounting preflight blocked
-last_updated: "2026-12-22T14:50:16.978Z"
+status: executing
+stopped_at: 05-03 preflight passed
+last_updated: "2026-12-22T15:18:21.259Z"
 last_activity: 2026-12-22
-last_activity_desc: Phase 05 execution started
-state_head: f76192d4220419934a8fc401bf8752d66159ebef
+last_activity_desc: Phase 05 execution resumed
+state_head: 31ca7c0782bb904f80c2e1bd99d6147452a3c0d4
 progress:
   total_phases: 5
   completed_phases: 4
@@ -29,8 +29,8 @@ See: .planning/PROJECT.md (updated 2026-12-14)
 
 Phase: 05 (Восстановление размера и сравнение запусков) — EXECUTING
 Plan: 4 of 8
-Status: PAUSED — token-accounting preflight blocked
-Last activity: 2026-12-22 — 05-03 complete; measurement plans not started
+Status: Ready to execute
+Last activity: 2026-12-22 — 05-03 preflight passed; solo measurement starting
 
 Progress: [███████░░░] 79%
 
@@ -76,8 +76,8 @@ Progress: [███████░░░] 79%
 
 - До измерений подтвердить учёт токенов всех ролей, оркестрации, ревью и фоновых исправлений. Фактических результатов пока нет.
 - Ручные сценарии из `docs/handoffs/03/wpf.md` (интерактивное отключение монитора, масштабы помимо 125%) не подтверждены отдельными наблюдениями; автоматические проверки и запуски на двух экранах 125% прошли.
-- Code review этапа 4 оставил открытые предупреждения WR-01–WR-04 и INFO IN-01 (блокировка до чтения состояния, ошибки чтения отпечатка, отсутствующий каталог наблюдения, байтовые лимиты вывода, узкое окно уведомления) — см. `04-REVIEW-DISPOSITION.md`; они не блокируют этап 4, но должны быть исправлены в следующей работе.
-- **Блокер 05-03:** `docs/benchmarks/05/preflight.json` имеет `status: blocked`. Пробные сессии ролей не были созданы из-за глубины субагента, а headless DSH CLI не проходит вход (`MISSING_CREDENTIAL` / `ACCOUNT_SIGN_IN_REQUIRED`, 0 usage-записей). По D-12 и must_haves 05-03 планы 05-04–05-08 не запускать до успешного preflight; фактические токены и время не подменять оценками.
+- Code review этапа 4: WR-01–WR-04 исправлены и проверены в 05-01/05-02; INFO IN-01 остаётся открытым и вне этапа 5.
+- **Preflight 05-03 пройден:** `docs/benchmarks/05/preflight.json` имеет `status: passed`; 7 ролей с фактическими DSH usage-записями, дедупликация, границы интервалов и headless background-repair подтверждены. Замеры 05-04–05-05 разрешены по протоколу.
 
 ## Deferred Items
 
@@ -87,6 +87,6 @@ Progress: [███████░░░] 79%
 
 ## Session Continuity
 
-Last session: 2026-12-22T14:50:16.978Z
-Stopped at: 05-03 complete; token-accounting preflight blocked (no 05-04 start)
-Resume file: docs/benchmarks/05/preflight.json
+Last session: 2026-12-22T15:18:21.259Z
+Stopped at: 05-03 preflight passed; solo measurement starting
+Resume file: .planning/phases/05-vosstanovlenie-razmera-i-sravnenie-zapuskov/05-04-PLAN.md
