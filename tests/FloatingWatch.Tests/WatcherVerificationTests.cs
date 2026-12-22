@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
+using FloatingWatch.Watcher;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace FloatingWatch.Tests;
@@ -342,6 +343,31 @@ public sealed class WatcherVerificationTests
         int bytes = Encoding.UTF8.GetByteCount(value);
         Assert.IsTrue(bytes <= maximumBytes,
             $"journal {name} must be at most {maximumBytes} UTF-8 bytes, got {bytes}.");
+    }
+
+    [TestMethod]
+    public void BoundedOutputTailKeepsOnlyByteLimit()
+    {
+        var tail = new BoundedOutputTail(ProcessCommand.OutputTailLimit);
+        byte[] chunk = Encoding.UTF8.GetBytes(new string('\u20AC', 4096));
+        for (int index = 0; index < 300; index++)
+        {
+            tail.Append(chunk);
+        }
+
+        Assert.AreEqual(ProcessCommand.OutputTailLimit, tail.ByteCount,
+            "the ring must never grow beyond the byte limit, regardless of the appended total.");
+        byte[] stored = tail.ToArray();
+        Assert.AreEqual(ProcessCommand.OutputTailLimit, stored.Length);
+        string text = tail.ToString();
+        Assert.IsTrue(Encoding.UTF8.GetByteCount(text) <= ProcessCommand.OutputTailLimit);
+        Assert.IsFalse(text.Contains('\uFFFD'), "a leading split character must not become a replacement character.");
+        Assert.IsTrue(text.All(character => character == '\u20AC'));
+
+        var small = new BoundedOutputTail(16);
+        small.Append(Encoding.UTF8.GetBytes("0123456789abcdef"));
+        small.Append(Encoding.UTF8.GetBytes("TAIL"));
+        Assert.AreEqual("456789abcdefTAIL", small.ToString());
     }
 
     [TestMethod]

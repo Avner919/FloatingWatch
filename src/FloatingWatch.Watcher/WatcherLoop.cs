@@ -16,7 +16,7 @@ internal sealed record StepResult(
 
 internal sealed class WatcherLoop : IDisposable
 {
-    private const int MaximumOutputTail = 8192;
+    private const int MaximumOutputTailBytes = 8192;
     private readonly WatcherConfiguration _configuration;
     private readonly string _root;
     private readonly TimeProvider _timeProvider;
@@ -726,12 +726,8 @@ internal sealed class WatcherLoop : IDisposable
     private static StepResult CreateStepResult(string kind, ProcessCommandResult command)
     {
         string combined = command.StandardOutput + command.StandardError;
-        if (combined.Length > MaximumOutputTail)
-        {
-            combined = combined[^MaximumOutputTail..];
-        }
-
-        return new StepResult(kind, true, command.ExitCode, command.TimedOut, command.DurationMs, combined,
+        string outputTail = Utf8Text.TruncateTailUtf8(combined, MaximumOutputTailBytes);
+        return new StepResult(kind, true, command.ExitCode, command.TimedOut, command.DurationMs, outputTail,
             command.StandardOutput, command.StandardError);
     }
 
@@ -794,8 +790,8 @@ internal sealed class WatcherLoop : IDisposable
             timedOut = result.TimedOut,
             durationMs = result.DurationMs,
             outputTail = result.OutputTail,
-            stdoutTail = TruncateTail(result.StandardOutputTail, MaximumOutputTail),
-            stderrTail = TruncateTail(result.StandardErrorTail, MaximumOutputTail)
+            stdoutTail = Utf8Text.TruncateTailUtf8(result.StandardOutputTail, MaximumOutputTailBytes),
+            stderrTail = Utf8Text.TruncateTailUtf8(result.StandardErrorTail, MaximumOutputTailBytes)
         }).ToArray();
 
         _journal.Write(new
@@ -809,11 +805,6 @@ internal sealed class WatcherLoop : IDisposable
             failureKind = run.FailureKind,
             steps
         });
-    }
-
-    private static string TruncateTail(string value, int maximumLength)
-    {
-        return value.Length <= maximumLength ? value : value[^maximumLength..];
     }
 
     private void WritePassed(string episodeId)
