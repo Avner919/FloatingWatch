@@ -16,7 +16,7 @@ namespace FloatingWatch.Tests;
 public sealed class SettingsProcessTests
 {
     private static readonly string[] ExpectedRootKeys =
-        ["alwaysOnTop", "digitOpacity", "placement", "theme", "timeFormat"];
+        ["alwaysOnTop", "digitOpacity", "heightDip", "placement", "theme", "timeFormat", "widthDip"];
     private static readonly string[] ExpectedPlacementKeys =
         ["anchorX", "anchorY", "horizontalEdge", "horizontalOffsetDip", "monitorId", "verticalEdge", "verticalOffsetDip"];
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(15);
@@ -121,6 +121,8 @@ public sealed class SettingsProcessTests
 
             Assert.IsNotNull(settings);
             AssertPlacement(settings, name);
+            Assert.AreEqual(180d, settings.WidthDip, $"{name}: repaired width must be the default preset.");
+            Assert.AreEqual(76d, settings.HeightDip, $"{name}: repaired height must be the default preset.");
             byte[] savedBeforeExit = File.ReadAllBytes(settingsPath);
 
             Assert.IsTrue(process.CloseMainWindow(), $"{name}: could not send the close command to the clock.");
@@ -260,6 +262,12 @@ public sealed class SettingsProcessTests
                 !root.TryGetProperty("timeFormat", out JsonElement format) || format.ValueKind != JsonValueKind.String ||
                 !root.TryGetProperty("alwaysOnTop", out JsonElement topmost) ||
                 topmost.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+                !root.TryGetProperty("widthDip", out JsonElement width) ||
+                width.ValueKind != JsonValueKind.Number || !width.TryGetDouble(out double widthDip) ||
+                !double.IsFinite(widthDip) ||
+                !root.TryGetProperty("heightDip", out JsonElement height) ||
+                height.ValueKind != JsonValueKind.Number || !height.TryGetDouble(out double heightDip) ||
+                !double.IsFinite(heightDip) ||
                 !root.TryGetProperty("placement", out JsonElement placement) ||
                 placement.ValueKind != JsonValueKind.Object)
             {
@@ -290,7 +298,7 @@ public sealed class SettingsProcessTests
             }
 
             value = new SettingsValue(theme.GetString()!, digitOpacity, format.GetString()!,
-                topmost.GetBoolean(), monitorId.GetString()!, horizontalEdge.GetString()!,
+                topmost.GetBoolean(), widthDip, heightDip, monitorId.GetString()!, horizontalEdge.GetString()!,
                 verticalEdge.GetString()!, horizontalOffsetDip, verticalOffsetDip, anchorXValue, anchorYValue);
             return true;
         }
@@ -352,8 +360,8 @@ public sealed class SettingsProcessTests
     }
 
     private sealed record SettingsValue(string Theme, int DigitOpacity, string TimeFormat, bool AlwaysOnTop,
-        string MonitorId, string HorizontalEdge, string VerticalEdge, double HorizontalOffsetDip,
-        double VerticalOffsetDip, int AnchorX, int AnchorY);
+        double WidthDip, double HeightDip, string MonitorId, string HorizontalEdge, string VerticalEdge,
+        double HorizontalOffsetDip, double VerticalOffsetDip, int AnchorX, int AnchorY);
 
     private readonly record struct ClockWindows(nint Visual, nint Host);
 
