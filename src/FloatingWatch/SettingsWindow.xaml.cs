@@ -12,6 +12,16 @@ public partial class SettingsWindow : Window
     internal SettingsWindow(MainWindow? clock)
     {
         InitializeComponent();
+        if (clock is not null)
+        {
+            void UpdateWarning(object? sender, EventArgs args) =>
+                SaveWarning.Visibility = clock.HasSaveError ? Visibility.Visible : Visibility.Collapsed;
+
+            UpdateWarning(clock, EventArgs.Empty);
+            clock.SaveErrorChanged += UpdateWarning;
+            Closed += (_, _) => clock.SaveErrorChanged -= UpdateWarning;
+        }
+
         ThemeControl.SelectedIndex = clock?.UseDarkTheme == true ? 1 : 0;
         ThemeControl.SelectionChanged += (_, _) =>
         {

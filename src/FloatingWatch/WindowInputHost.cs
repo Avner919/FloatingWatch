@@ -57,10 +57,12 @@ internal sealed class WindowInputHost : IDisposable
     private bool _placingSettings;
     private nint _host;
     private nint _capture;
-    private Vector _pointerOffset;
+    private Point _relativeGrab;
+    private Point? _releasedPointer;
     private bool _enabled = true;
     private bool _moving;
-    private bool _dpiPending;
+    private long _dpiGeneration;
+    internal bool IsDragging => _capture != 0 || _releasedPointer.HasValue;
     private bool _visible;
 
     internal WindowInputHost(MainWindow window)
@@ -106,6 +108,18 @@ internal sealed class WindowInputHost : IDisposable
     private bool HasLivePair => _host != 0 && IsWindow(_clock) && IsWindow(_host) &&
         GetWindow(_clock, GW_OWNER) == _host;
 
+    internal bool TryGetSynchronizedBounds(out Rect bounds)
+    {
+        bounds = Rect.Empty;
+        if (!HasLivePair)
+        {
+            return false;
+        }
+
+        bounds = WindowPlacement.GetBounds(_clock);
+        return bounds.Width > 0 && bounds.Height > 0 && bounds == WindowPlacement.GetBounds(_host);
+    }
+
     internal void SetEnabled(bool enabled)
     {
         _enabled = enabled;
@@ -122,6 +136,7 @@ internal sealed class WindowInputHost : IDisposable
 
     private void RecoverPlacement()
     {
+        _releasedPointer = null;
         EndDrag(false);
         if (_retryPending || _host == 0 || _window.Dispatcher.HasShutdownStarted)
         {
@@ -516,10 +531,11 @@ internal sealed class WindowInputHost : IDisposable
         {
             case WM_LBUTTONDOWN:
             case WM_LBUTTONDBLCLK:
-                if (_capture == 0 && GetCursorPos(out NativePoint start))
+                if (!IsDragging && TryGetPointer(out Point start))
                 {
                     Rect bounds = WindowPlacement.GetBounds(_clock);
-                    _pointerOffset = new Vector(start.X - bounds.Left, start.Y - bounds.Top);
+                    _relativeGrab = new Point(Math.Clamp((start.X - bounds.Left) / bounds.Width, 0, 1),
+                        Math.Clamp((start.Y - bounds.Top) / bounds.Height, 0, 1));
                     SetCapture(hwnd);
                     if (GetCapture() == hwnd)
                     {
@@ -538,11 +554,13 @@ internal sealed class WindowInputHost : IDisposable
                 }
                 return true;
             case WM_LBUTTONUP when _capture == hwnd:
-                try
+                if (GetCapture() == hwnd && TryGetPointer(out Point release))
                 {
-                    MoveToPointer();
+                    _releasedPointer = release;
+                    EndDrag(false);
+                    QueueDpiUpdate();
                 }
-                finally
+                else
                 {
                     EndDrag(true);
                 }
@@ -551,7 +569,7 @@ internal sealed class WindowInputHost : IDisposable
             case WM_RBUTTONDBLCLK:
                 return true;
             case WM_RBUTTONUP:
-                if (_capture == 0 && GetCursorPos(out NativePoint click))
+                if (!IsDragging && GetCursorPos(out NativePoint click))
                 {
                     _window.OpenClockMenu(new Point(click.X, click.Y));
                 }
@@ -561,14 +579,32 @@ internal sealed class WindowInputHost : IDisposable
         }
     }
 
+    private bool TryGetPointer(out Point pointer)
+    {
+        if (_window.PointerProvider is { } provider)
+        {
+            pointer = provider();
+            return double.IsFinite(pointer.X) && double.IsFinite(pointer.Y);
+        }
+
+        bool success = GetCursorPos(out NativePoint native);
+        pointer = new Point(native.X, native.Y);
+        return success;
+    }
+
     private void MoveToPointer()
     {
-        if (_moving || _capture == 0)
+        if (_moving || !IsDragging)
         {
             return;
         }
 
-        if (!HasLivePair || GetCapture() != _capture || !GetCursorPos(out NativePoint pointer))
+        Point pointer;
+        if (_releasedPointer is Point release)
+        {
+            pointer = release;
+        }
+        else if (!HasLivePair || GetCapture() != _capture || !TryGetPointer(out pointer))
         {
             RecoverPlacement();
             return;
@@ -578,10 +614,10 @@ internal sealed class WindowInputHost : IDisposable
         try
         {
             Rect current = WindowPlacement.GetBounds(_clock);
-            Rect candidate = AtPointer(pointer, current.Size);
+            Rect candidate = AtPointer(pointer, current.Size, _relativeGrab);
             Rect work = GetValidWorkArea(candidate);
             Size size = FitClockSize(_window.RequestedClockSize, work, WindowPlacement.GetScale(_clock));
-            Rect desired = AtPointer(pointer, size);
+            Rect desired = AtPointer(pointer, size, _relativeGrab);
             if (current != desired)
             {
                 WindowPlacement.SetBounds(_clock, desired);
@@ -601,36 +637,40 @@ internal sealed class WindowInputHost : IDisposable
         }
     }
 
-    private Rect AtPointer(NativePoint pointer, Size size)
-    {
-        // Keep the original grab offset for a return to the larger monitor.
-        double x = Math.Clamp(_pointerOffset.X, 0, Math.Max(0, size.Width - 1));
-        double y = Math.Clamp(_pointerOffset.Y, 0, Math.Max(0, size.Height - 1));
-        return new Rect(pointer.X - x, pointer.Y - y, size.Width, size.Height);
-    }
+    internal static Rect AtPointer(Point pointer, Size physicalSize, Point relativeGrab) =>
+        new(Math.Round(pointer.X - relativeGrab.X * physicalSize.Width),
+            Math.Round(pointer.Y - relativeGrab.Y * physicalSize.Height), physicalSize.Width, physicalSize.Height);
 
     private void QueueDpiUpdate()
     {
-        if (_dpiPending || _host == 0 || _window.Dispatcher.HasShutdownStarted)
+        if (_host != 0)
         {
-            return;
+            _dpiGeneration++;
+            _window.QueueDisplayUpdate();
+        }
+    }
+
+    internal bool UpdateDrag()
+    {
+        if (!IsDragging || !HasLivePair)
+        {
+            return false;
         }
 
-        _dpiPending = true;
-        _window.Dispatcher.InvokeAsync(() =>
+        long generation = _dpiGeneration;
+        MoveToPointer();
+        if (_releasedPointer.HasValue && generation == _dpiGeneration)
         {
-            try
+            ApplyRequestedSize();
+            if (_releasedPointer.HasValue && generation == _dpiGeneration && TryGetSynchronizedBounds(out Rect bounds) &&
+                GetValidWorkArea(bounds).Contains(bounds))
             {
-                if (_host != 0)
-                {
-                    ApplyRequestedSize();
-                }
+                _releasedPointer = null;
+                _window.CommitClockPlacement();
             }
-            finally
-            {
-                _dpiPending = false;
-            }
-        }, DispatcherPriority.Loaded);
+        }
+
+        return true;
     }
 
     private void EndDrag(bool clamp)
@@ -662,6 +702,7 @@ internal sealed class WindowInputHost : IDisposable
         }
 
         _enabled = false;
+        _releasedPointer = null;
         EndDrag(false);
         nint host = _host;
         _host = 0;
