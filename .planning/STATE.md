@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 current_phase: 03
 current_phase_name: Возврат к настройкам
 status: executing
-stopped_at: 03-02 verified
-last_updated: "2026-12-16T13:12:10.312Z"
-last_activity: 2026-12-16
-last_activity_desc: Phase 03 execution started
+stopped_at: 03-03 awaits WPF approval
+last_updated: "2026-12-22T07:58:31.000Z"
+last_activity: 2026-12-22
+last_activity_desc: 03-03 WPF candidate prepared and checked
 state_head: 3685e05a987903f57b1ca1d50cd5078e745cd8ad
 progress:
   total_phases: 5
@@ -29,8 +29,8 @@ See: .planning/PROJECT.md (updated 2026-12-14)
 
 Phase: 03 (Возврат к настройкам) — EXECUTING
 Plan: 3 of 4
-Status: Ready to execute
-Last activity: 2026-12-16 — Phase 03 execution started
+Status: Awaiting WPF approval
+Last activity: 2026-12-22 — 03-03 WPF candidate 3d3c695 checked; see docs/handoffs/03/wpf.md
 
 Progress: [████░░░░░░] 40%
 
@@ -71,6 +71,7 @@ Progress: [████░░░░░░] 40%
 
 - Этап 1 можно планировать. При первой сборке проверить доступность SDK, обнаружение тестов и запуск без установленного Comforter.
 - До измерений подтвердить учёт токенов всех ролей, оркестрации, ревью и фоновых исправлений. Фактических результатов пока нет.
+- 03-03: ожидается отдельное явное решение пользователя по WPF-кандидату `3d3c6953411b1ef281485dcdd81805558c3e37db` (снимок 03-03-b, 108/108 тестов). До решения интеграция не выполняется.
 
 ## Deferred Items
 
@@ -80,6 +81,6 @@ Progress: [████░░░░░░] 40%
 
 ## Session Continuity
 
-Last session: 2026-12-16T13:12:09.828Z
-Stopped at: 03-02 verified
-Resume file: .planning/phases/03-vozvrat-k-nastroykam/03-03-PLAN.md
+Last session: 2026-12-22T07:58:31.000Z
+Stopped at: 03-03 awaits WPF approval (candidate 3d3c695; snapshot 03-03-b)
+Resume file: docs/handoffs/03/wpf.md
