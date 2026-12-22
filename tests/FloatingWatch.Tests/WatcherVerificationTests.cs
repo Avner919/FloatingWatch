@@ -233,13 +233,11 @@ public sealed class WatcherVerificationTests
             JsonElement step = eventEntry.GetProperty("steps")[2];
             Assert.AreEqual("test", step.GetProperty("kind").GetString());
             Assert.AreEqual("exit-code", eventEntry.GetProperty("failureKind").GetString());
-            Assert.IsTrue(step.GetProperty("outputTail").GetString()!.Length <= 8192,
-                "journal outputTail must be at most 8192 characters.");
-            Assert.IsTrue(step.GetProperty("stdoutTail").GetString()!.Length <= 8192,
-                "journal stdoutTail must be at most 8192 characters.");
-            Assert.IsTrue(step.GetProperty("stderrTail").GetString()!.Length <= 8192,
-                "journal stderrTail must be at most 8192 characters.");
+            AssertUtf8Tail(step, "outputTail", 8192);
+            AssertUtf8Tail(step, "stdoutTail", 8192);
+            AssertUtf8Tail(step, "stderrTail", 8192);
             StringAssert.Contains(step.GetProperty("outputTail").GetString()!, "TAIL-MARKER-END");
+            StringAssert.Contains(step.GetProperty("stdoutTail").GetString()!, "TAIL-MARKER-END");
         }
 
         Assert.AreEqual(1, scenario.ReadLines("repair-invocations.txt").Length);
@@ -250,6 +248,100 @@ public sealed class WatcherVerificationTests
         string report = File.ReadAllText(reportPath);
         StringAssert.Contains(report, "failedStep: test");
         StringAssert.Contains(report, "TAIL-MARKER-END");
+        string strict = new UTF8Encoding(false, true).GetString(File.ReadAllBytes(reportPath));
+        Assert.IsFalse(strict.Contains('\uFFFD'), "the report must be valid UTF-8 without replacement characters.");
+        byte[] reportBytes = File.ReadAllBytes(reportPath);
+        Assert.IsFalse(reportBytes.Length >= 3 && reportBytes[0] == 0xEF && reportBytes[1] == 0xBB &&
+                       reportBytes[2] == 0xBF, "the failure report must be UTF-8 without BOM.");
+    }
+
+    [TestMethod]
+    public void LongOutputWithoutNewlinesIsBoundedInBytesAndBothStreamsDrain()
+    {
+        using var scenario = new WatcherRepairScenario("verify-long-line", repairAction: "none");
+        string marker = Path.Combine(scenario.Root, "marker.txt");
+        string longScript = scenario.WriteFile("stubs/long-output.ps1",
+            "$outText = ('x' * 1048576) + (([string][char]0x20AC) * 30000) + 'STDOUT-END'\n" +
+            "$outBytes = [System.Text.Encoding]::UTF8.GetBytes($outText)\n" +
+            "$outStream = [Console]::OpenStandardOutput()\n" +
+            "$outStream.Write($outBytes, 0, $outBytes.Length)\n" +
+            "$outStream.Flush()\n" +
+            "$errText = ('y' * 1048576) + (([string][char]0x0416) * 30000) + 'STDERR-END'\n" +
+            "$errBytes = [System.Text.Encoding]::UTF8.GetBytes($errText)\n" +
+            "$errStream = [Console]::OpenStandardError()\n" +
+            "$errStream.Write($errBytes, 0, $errBytes.Length)\n" +
+            "$errStream.Flush()\n" +
+            "exit 1\n");
+        foreach (string kind in new[] { "restore", "build" })
+        {
+            scenario.ReplaceStub(kind,
+                "@echo off",
+                $"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"{longScript}\"",
+                "exit /b 0");
+        }
+
+        scenario.ReplaceStub("test",
+            "@echo off",
+            $"echo test>>\"{marker}\"",
+            $"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"{longScript}\"",
+            "exit /b 1");
+        scenario.StartWatcher();
+        scenario.WaitForStarted();
+        var stopwatch = Stopwatch.StartNew();
+        scenario.WriteSample("class Sample { public int Value = 42; }");
+        JsonElement closed = scenario.WaitForClosed(1);
+        stopwatch.Stop();
+
+        Assert.AreEqual("repair-exhausted", closed.GetProperty("outcome").GetString());
+        Assert.AreEqual(1, closed.GetProperty("attemptsUsed").GetInt32());
+        Assert.IsTrue(stopwatch.Elapsed < TimeSpan.FromSeconds(35),
+            $"a multi-megabyte unterminated line must not hang the watcher (took {stopwatch.Elapsed}).");
+        List<JsonElement> completed = scenario.Events("verification.completed");
+        Assert.AreEqual(2, completed.Count);
+        foreach (JsonElement eventEntry in completed)
+        {
+            JsonElement steps = eventEntry.GetProperty("steps");
+            Assert.AreEqual(3, steps.GetArrayLength());
+            foreach (JsonElement step in steps.EnumerateArray())
+            {
+                AssertUtf8Tail(step, "outputTail", 8192);
+                AssertUtf8Tail(step, "stdoutTail", 8192);
+                AssertUtf8Tail(step, "stderrTail", 8192);
+                string stdoutTail = step.GetProperty("stdoutTail").GetString()!;
+                string stderrTail = step.GetProperty("stderrTail").GetString()!;
+                StringAssert.Contains(stdoutTail, "STDOUT-END", "the stdout pipe must be drained to the end.");
+                StringAssert.Contains(stderrTail, "STDERR-END", "the stderr pipe must be drained to the end.");
+                StringAssert.Contains(stdoutTail, "\u20AC", "the multibyte stdout tail must be decoded correctly.");
+                StringAssert.Contains(stderrTail, "\u0416", "the multibyte stderr tail must be decoded correctly.");
+                Assert.IsFalse(stdoutTail.Contains('\uFFFD'), "stdoutTail must not contain replacement characters.");
+                Assert.IsFalse(stderrTail.Contains('\uFFFD'), "stderrTail must not contain replacement characters.");
+                Assert.IsFalse(step.GetProperty("outputTail").GetString()!.Contains('\uFFFD'),
+                    "outputTail must not contain replacement characters.");
+            }
+        }
+
+        Assert.AreEqual(1, scenario.ReadLines("repair-invocations.txt").Length);
+        string reportPath = scenario.ReadText("repair-env-report.txt").Trim();
+        Assert.IsTrue(File.Exists(reportPath), $"the failure report must exist: {reportPath}");
+        byte[] reportBytes = File.ReadAllBytes(reportPath);
+        Assert.IsTrue(reportBytes.Length <= 65536,
+            $"the failure report must be at most 65536 UTF-8 bytes, got {reportBytes.Length}.");
+        Assert.IsFalse(reportBytes.Length >= 3 && reportBytes[0] == 0xEF && reportBytes[1] == 0xBB &&
+                       reportBytes[2] == 0xBF, "the failure report must be UTF-8 without BOM.");
+        string report = new UTF8Encoding(false, true).GetString(reportBytes);
+        StringAssert.Contains(report, "failedStep: test");
+        StringAssert.Contains(report, "...[output truncated]...");
+        StringAssert.Contains(report, "STDOUT-END");
+        StringAssert.Contains(report, "STDERR-END");
+        Assert.IsFalse(report.Contains('\uFFFD'), "the failure report must not contain replacement characters.");
+    }
+
+    private static void AssertUtf8Tail(JsonElement step, string name, int maximumBytes)
+    {
+        string value = step.GetProperty(name).GetString()!;
+        int bytes = Encoding.UTF8.GetByteCount(value);
+        Assert.IsTrue(bytes <= maximumBytes,
+            $"journal {name} must be at most {maximumBytes} UTF-8 bytes, got {bytes}.");
     }
 
     [TestMethod]
