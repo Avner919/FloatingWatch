@@ -461,7 +461,8 @@ public sealed class SettingsWindowTests
             Assert.AreEqual(2, store.Saves.Count);
             var saved = new SettingsStore(profile.SettingsPath).Load();
             Assert.AreEqual(SettingsReadStatus.Valid, saved.Status);
-            Assert.AreEqual(new WatchSettings("Dark", 35, "12-hour", false, saved.Settings.Placement), saved.Settings);
+            Assert.AreEqual(new WatchSettings("Dark", 35, "12-hour", false, saved.Settings.Placement, 270, 114),
+                saved.Settings);
             Assert.AreEqual(saved.Settings, store.Saves[1]);
         }, store, 21);
 
@@ -469,14 +470,15 @@ public sealed class SettingsWindowTests
         {
             WaitForSave(clock);
             Assert.AreEqual("09:59", DisplayedTime(clock));
-            Assert.AreEqual(0, clock.ClockSizeIndex);
+            Assert.AreEqual(1, clock.ClockSizeIndex);
+            Assert.AreEqual(new Size(270, 114), clock.RequestedClockSize);
             AssertTopmost(clock, InputHost(new WindowInteropHelper(clock).Handle), false);
             ExerciseDialog(clock, menu, clock.SettingsMenuItem, useCloseButton, "09:59", dialog =>
             {
                 AssertOpacity(clock, dialog, menu, true, 35);
                 Assert.AreEqual(1, dialog.TimeFormatControl.SelectedIndex);
                 Assert.IsTrue(dialog.TopmostControl.IsChecked is false);
-                Assert.AreEqual(0, dialog.SizeControl.SelectedIndex);
+                Assert.AreEqual(1, dialog.SizeControl.SelectedIndex);
             });
             WaitForSave(clock);
         }, new SettingsStore(profile.SettingsPath), 21);
@@ -515,7 +517,7 @@ public sealed class SettingsWindowTests
     {
         using var profile = new TemporarySettingsProfile();
         File.WriteAllText(profile.SettingsPath,
-            """{"theme":"Dark","digitOpacity":60,"timeFormat":"12-hour","alwaysOnTop":false}""");
+            """{"theme":"Dark","digitOpacity":60,"timeFormat":"12-hour","alwaysOnTop":false,"widthDip":300.25,"heightDip":140.5}""");
         byte[] original = File.ReadAllBytes(profile.SettingsPath);
         var store = new RecordingStore(profile.SettingsPath);
         using var locked = File.Open(profile.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.None);
@@ -527,6 +529,8 @@ public sealed class SettingsWindowTests
             Assert.IsFalse(clock.UseDarkTheme);
             Assert.AreEqual(100, clock.DigitOpacityPercent);
             Assert.IsTrue(clock.Topmost);
+            Assert.AreEqual(new Size(180, 76), clock.RequestedClockSize);
+            Assert.AreEqual(0, clock.ClockSizeIndex);
             locked.Dispose();
             CollectionAssert.AreEqual(original, File.ReadAllBytes(profile.SettingsPath));
             ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "21:59", dialog =>
@@ -537,11 +541,59 @@ public sealed class SettingsWindowTests
             WaitForSave(clock);
             var merged = new SettingsStore(profile.SettingsPath).Load();
             Assert.AreEqual(SettingsReadStatus.Valid, merged.Status);
-            Assert.AreEqual(new WatchSettings("Dark", 35, "12-hour", false, merged.Settings.Placement), merged.Settings);
+            Assert.AreEqual(new WatchSettings("Dark", 35, "12-hour", false, merged.Settings.Placement, 300.25, 140.5),
+                merged.Settings);
             Assert.IsTrue(clock.UseDarkTheme);
             Assert.AreEqual(35, clock.DigitOpacityPercent);
             Assert.AreEqual("09:59", DisplayedTime(clock));
             Assert.IsFalse(clock.Topmost);
+            Assert.AreEqual(new Size(300.25, 140.5), clock.RequestedClockSize);
+            Assert.AreEqual(-1, clock.ClockSizeIndex);
+            Assert.AreEqual(1, store.Saves.Count);
+        }, store, 21);
+    }
+
+    [STATestMethod]
+    public void UnavailableLocalSizeChangeMergesWithDiskAfterReload()
+    {
+        using var profile = new TemporarySettingsProfile();
+        WithClock((clock, _, _) => WaitForSave(clock), new SettingsStore(profile.SettingsPath));
+        WatchSettings baseSettings = new SettingsStore(profile.SettingsPath).Load().Settings;
+        WatchSettings disk = baseSettings with
+        {
+            Theme = "Dark", DigitOpacity = 60, TimeFormat = "12-hour", AlwaysOnTop = false,
+            WidthDip = 300.25, HeightDip = 140.5
+        };
+        var seedStore = new SettingsStore(profile.SettingsPath);
+        Assert.AreEqual(SettingsReadStatus.Valid, seedStore.Load().Status);
+        seedStore.SaveAsync(disk).GetAwaiter().GetResult();
+        byte[] original = File.ReadAllBytes(profile.SettingsPath);
+        var store = new RecordingStore(profile.SettingsPath);
+        using var locked = File.Open(profile.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.None);
+        WithClock((clock, menu, _) =>
+        {
+            WaitForSave(clock);
+            Assert.AreEqual(0, store.Saves.Count);
+            Assert.AreEqual(new Size(180, 76), clock.RequestedClockSize);
+            locked.Dispose();
+            CollectionAssert.AreEqual(original, File.ReadAllBytes(profile.SettingsPath));
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "21:59", dialog =>
+            {
+                dialog.SizeControl.SelectedIndex = 1;
+                Assert.AreEqual(new Size(270, 114), clock.RequestedClockSize);
+            });
+            WaitForSave(clock);
+            var merged = new SettingsStore(profile.SettingsPath).Load();
+            Assert.AreEqual(SettingsReadStatus.Valid, merged.Status);
+            Assert.AreEqual(disk with { Placement = merged.Settings.Placement, WidthDip = 270, HeightDip = 114 },
+                merged.Settings);
+            Assert.IsTrue(clock.UseDarkTheme);
+            Assert.AreEqual(60, clock.DigitOpacityPercent);
+            Assert.IsTrue(clock.Use12Hour);
+            Assert.IsFalse(clock.Topmost);
+            Assert.AreEqual(new Size(270, 114), clock.RequestedClockSize);
+            Assert.AreEqual(1, clock.ClockSizeIndex);
+            Assert.AreEqual(1, store.Saves.Count);
         }, store, 21);
     }
 
@@ -663,6 +715,7 @@ public sealed class SettingsWindowTests
         var store = new RecordingStore(profile.SettingsPath);
         Rect released = Rect.Empty;
         Size initialSize = Size.Empty;
+        Size resizedSize = Size.Empty;
         WithClock((clock, _, _) =>
         {
             WaitForSave(clock);
@@ -672,7 +725,11 @@ public sealed class SettingsWindowTests
             clock.SetClockSize(1, null);
             WaitForSave(clock);
             Rect start = NativeBounds(visual);
+            resizedSize = start.Size;
             Assert.AreNotEqual(initialSize, start.Size);
+            Assert.AreEqual(new Size(270, 114), clock.RequestedClockSize);
+            Assert.AreEqual(270, store.Saves[^1].WidthDip);
+            Assert.AreEqual(114, store.Saves[^1].HeightDip);
             Rect work = WindowPlacement.GetWorkArea(start);
             int writes = store.Saves.Count;
             byte[] original = File.ReadAllBytes(profile.SettingsPath);
@@ -702,6 +759,10 @@ public sealed class SettingsWindowTests
             Assert.AreEqual(store.Saves[^1], saved.Settings);
             Assert.AreEqual(new SettingsPlacement(store.Saves[0].Placement.MonitorId, "Right", "Bottom",
                 0, 0, (int)released.Right, (int)released.Bottom), saved.Settings.Placement);
+            Assert.AreEqual(270d, saved.Settings.WidthDip);
+            Assert.AreEqual(114d, saved.Settings.HeightDip);
+            Assert.AreEqual(clock.RequestedClockSize.Width, saved.Settings.WidthDip);
+            Assert.AreEqual(clock.RequestedClockSize.Height, saved.Settings.HeightDip);
         }, store);
 
         WithClock((clock, _, _) =>
@@ -709,9 +770,10 @@ public sealed class SettingsWindowTests
             WaitForSave(clock);
             nint visual = new WindowInteropHelper(clock).Handle;
             Rect restored = NativeBounds(visual);
-            Assert.AreEqual(0, clock.ClockSizeIndex);
-            Assert.AreEqual(new Size(180, 76), clock.RequestedClockSize);
-            Assert.AreEqual(initialSize, restored.Size);
+            Assert.AreEqual(1, clock.ClockSizeIndex);
+            Assert.AreEqual(new Size(270, 114), clock.RequestedClockSize);
+            Assert.AreEqual(resizedSize, restored.Size);
+            Assert.AreNotEqual(initialSize, restored.Size);
             Assert.AreEqual(released.BottomRight, restored.BottomRight);
             Assert.AreEqual(restored, NativeBounds(InputHost(visual)));
         }, new SettingsStore(profile.SettingsPath));
@@ -794,7 +856,7 @@ public sealed class SettingsWindowTests
             Assert.AreEqual(sessionSize, moved.Size);
             Assert.AreEqual(moved, NativeBounds(InputHost(visual)));
             var expected = new WatchSettings("Dark", 35, "12-hour", false,
-                WindowPlacement.CapturePlacement(moved, replacement));
+                WindowPlacement.CapturePlacement(moved, replacement), 270, 114);
             Assert.AreEqual(writes + 1, store.Saves.Count);
             Assert.AreEqual(expected, store.Saves[^1]);
             Assert.AreEqual(expected, new SettingsStore(profile.SettingsPath).Load().Settings);
@@ -1018,6 +1080,435 @@ public sealed class SettingsWindowTests
             Assert.AreEqual(1, clock.SaveNoticeCount);
             Assert.AreEqual(SettingsReadStatus.Valid, new SettingsStore(profile.SettingsPath).Load().Status);
         }, store);
+    }
+
+    [STATestMethod]
+    public void RestoredNonPresetSizeIsExactAndSizeControlHasNoFalseSelection()
+    {
+        using var profile = new TemporarySettingsProfile();
+        WithClock((clock, _, _) => WaitForSave(clock), new SettingsStore(profile.SettingsPath));
+        SeedSettings(profile.SettingsPath, WatchSettings.Default with
+        {
+            WidthDip = 301.25, HeightDip = 127.5
+        });
+        byte[] seeded = File.ReadAllBytes(profile.SettingsPath);
+        var store = new RecordingStore(profile.SettingsPath);
+        WithClock((clock, menu, _) =>
+        {
+            WaitForSave(clock);
+            Assert.AreEqual(0, store.Saves.Count);
+            Assert.AreEqual(-1, clock.ClockSizeIndex);
+            Assert.AreEqual(new Size(301.25, 127.5), clock.RequestedClockSize);
+            nint visual = new WindowInteropHelper(clock).Handle;
+            Rect before = NativeBounds(visual);
+            double scale = WindowPlacement.GetScale(visual);
+            Assert.AreEqual(301.25 * scale, before.Width, 1.0);
+            Assert.AreEqual(127.5 * scale, before.Height, 1.0);
+            Assert.AreEqual(before, NativeBounds(InputHost(visual)));
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "21:59", dialog =>
+            {
+                Assert.AreEqual(-1, dialog.SizeControl.SelectedIndex);
+                Assert.AreEqual(3, dialog.SizeControl.Items.Count);
+                Assert.AreEqual("180 × 76", ((ComboBoxItem)dialog.SizeControl.Items[0]).Content as string);
+                Assert.AreEqual("270 × 114", ((ComboBoxItem)dialog.SizeControl.Items[1]).Content as string);
+                Assert.AreEqual("360 × 152", ((ComboBoxItem)dialog.SizeControl.Items[2]).Content as string);
+                dialog.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+                clock.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+                Assert.AreEqual(new Size(301.25, 127.5), clock.RequestedClockSize);
+                Assert.AreEqual(before, NativeBounds(visual));
+            });
+            WaitForSave(clock);
+            Assert.AreEqual(-1, clock.ClockSizeIndex);
+            Assert.AreEqual(new Size(301.25, 127.5), clock.RequestedClockSize);
+            Assert.AreEqual(before, NativeBounds(visual));
+            CollectionAssert.AreEqual(seeded, File.ReadAllBytes(profile.SettingsPath));
+            Assert.AreEqual(0, store.Saves.Count);
+        }, store, 21);
+        Assert.AreEqual(0, store.Saves.Count);
+        CollectionAssert.AreEqual(seeded, File.ReadAllBytes(profile.SettingsPath));
+    }
+
+    [STATestMethod]
+    public void ExitAndRelaunchRestoreBothSavedDimensionsAtSameDpi()
+    {
+        using var profile = new TemporarySettingsProfile();
+        var store = new RecordingStore(profile.SettingsPath);
+        WithClock((clock, menu, _) =>
+        {
+            WaitForSave(clock);
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "21:59", dialog =>
+            {
+                dialog.SizeControl.SelectedIndex = 2;
+                Assert.AreEqual(new Size(360, 152), clock.RequestedClockSize);
+                Assert.AreEqual(2, clock.ClockSizeIndex);
+            });
+            WaitForSave(clock);
+            var saved = new SettingsStore(profile.SettingsPath).Load();
+            Assert.AreEqual(SettingsReadStatus.Valid, saved.Status);
+            Assert.AreEqual(360d, saved.Settings.WidthDip);
+            Assert.AreEqual(152d, saved.Settings.HeightDip);
+            byte[] beforeExit = File.ReadAllBytes(profile.SettingsPath);
+            RequestExit(clock);
+            Assert.IsFalse(clock.IsVisible);
+            CollectionAssert.AreEqual(beforeExit, File.ReadAllBytes(profile.SettingsPath));
+        }, store, 21);
+
+        WithClock((clock, menu, _) =>
+        {
+            WaitForSave(clock);
+            Assert.AreEqual(2, clock.ClockSizeIndex);
+            Assert.AreEqual(new Size(360, 152), clock.RequestedClockSize);
+            nint visual = new WindowInteropHelper(clock).Handle;
+            double scale = WindowPlacement.GetScale(visual);
+            Rect bounds = NativeBounds(visual);
+            Assert.AreEqual(360 * scale, bounds.Width, 1.0);
+            Assert.AreEqual(152 * scale, bounds.Height, 1.0);
+            Assert.AreEqual(bounds, NativeBounds(InputHost(visual)));
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "21:59", dialog =>
+                Assert.AreEqual(2, dialog.SizeControl.SelectedIndex));
+        }, new SettingsStore(profile.SettingsPath), 21);
+    }
+
+    [STATestMethod]
+    public void ClosingClockWithOpenSettingsPersistsSelectedSize()
+    {
+        using var profile = new TemporarySettingsProfile();
+        var store = new RecordingStore(profile.SettingsPath);
+        WithClock((clock, menu, _) =>
+        {
+            WaitForSave(clock);
+            byte[] original = File.ReadAllBytes(profile.SettingsPath);
+            ExceptionDispatchInfo? failure = null;
+            bool applied = false;
+            SettingsWindow? dialog = null;
+            var poll = new DispatcherTimer(DispatcherPriority.Background, clock.Dispatcher)
+            {
+                Interval = TimeSpan.FromMilliseconds(25)
+            };
+            var timeout = new DispatcherTimer(DispatcherPriority.Send, clock.Dispatcher)
+            {
+                Interval = TimeSpan.FromSeconds(5)
+            };
+            poll.Tick += (_, _) =>
+            {
+                try
+                {
+                    if (applied)
+                    {
+                        return;
+                    }
+
+                    dialog ??= clock.OwnedWindows.OfType<SettingsWindow>().SingleOrDefault();
+                    if (dialog is null || !dialog.IsLoaded || !dialog.IsVisible)
+                    {
+                        return;
+                    }
+
+                    applied = true;
+                    poll.Stop();
+                    dialog.SizeControl.SelectedIndex = 1;
+                    Assert.AreEqual(new Size(270, 114), clock.RequestedClockSize);
+                    Assert.AreEqual(1, clock.ClockSizeIndex);
+                    Assert.AreEqual(1, store.Saves.Count);
+                    CollectionAssert.AreEqual(original, File.ReadAllBytes(profile.SettingsPath));
+                    clock.Close();
+                }
+                catch (Exception exception)
+                {
+                    poll.Stop();
+                    failure = ExceptionDispatchInfo.Capture(exception);
+                    timeout.Stop();
+                    if (dialog is { IsVisible: true })
+                    {
+                        dialog.Close();
+                    }
+
+                    if (clock.IsVisible)
+                    {
+                        clock.Close();
+                    }
+                }
+            };
+            timeout.Tick += (_, _) =>
+            {
+                timeout.Stop();
+                poll.Stop();
+                failure ??= ExceptionDispatchInfo.Capture(
+                    new TimeoutException("Closing the clock with Settings open did not finish."));
+                if (dialog is { IsVisible: true })
+                {
+                    dialog.Close();
+                }
+
+                if (clock.IsVisible)
+                {
+                    clock.Close();
+                }
+            };
+            try
+            {
+                poll.Start();
+                timeout.Start();
+                clock.SettingsMenuItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, clock.SettingsMenuItem));
+                failure?.Throw();
+                Assert.IsTrue(applied, "The Settings dialog was never opened.");
+                WaitUntil(clock, () => !clock.IsVisible, "Clock did not close after saving the selected size.");
+                WaitForSave(clock);
+            }
+            finally
+            {
+                poll.Stop();
+                timeout.Stop();
+                if (dialog is { IsVisible: true })
+                {
+                    dialog.Close();
+                }
+            }
+
+            Assert.IsFalse(clock.HasSaveError);
+            var saved = new SettingsStore(profile.SettingsPath).Load();
+            Assert.AreEqual(SettingsReadStatus.Valid, saved.Status);
+            Assert.AreEqual(270d, saved.Settings.WidthDip);
+            Assert.AreEqual(114d, saved.Settings.HeightDip);
+            Assert.AreEqual(2, store.Saves.Count);
+            Assert.AreEqual(saved.Settings, store.Saves[^1]);
+            Assert.AreEqual(180d, store.Saves[0].WidthDip);
+            Assert.AreEqual(76d, store.Saves[0].HeightDip);
+        }, store, 21);
+    }
+
+    [STATestMethod]
+    [DataRow("")]
+    [DataRow("\"widthDip\":300,")]
+    [DataRow("\"heightDip\":140,")]
+    [DataRow("\"widthDip\":-5,\"heightDip\":140,")]
+    [DataRow("\"widthDip\":300,\"heightDip\":\"140\",")]
+    [DataRow("\"widthDip\":300,\"heightDip\":4096.5,")]
+    public void InvalidSavedSizeRepairsToStandardPresetThroughStartupSave(string sizeMembers)
+    {
+        using var profile = new TemporarySettingsProfile();
+        WithClock((clock, _, _) => WaitForSave(clock), new SettingsStore(profile.SettingsPath));
+        WatchSettings baseSettings = new SettingsStore(profile.SettingsPath).Load().Settings;
+        WatchSettings seeded = baseSettings with
+        {
+            Theme = "Dark", DigitOpacity = 35, TimeFormat = "12-hour", AlwaysOnTop = false,
+            WidthDip = 300, HeightDip = 140
+        };
+        var seedStore = new SettingsStore(profile.SettingsPath);
+        Assert.AreEqual(SettingsReadStatus.Valid, seedStore.Load().Status);
+        seedStore.SaveAsync(seeded).GetAwaiter().GetResult();
+        string json = File.ReadAllText(profile.SettingsPath);
+        const string validPair = "\"widthDip\":300,\"heightDip\":140,";
+        Assert.IsTrue(json.Contains(validPair, StringComparison.Ordinal), json);
+        File.WriteAllText(profile.SettingsPath, json.Replace(validPair, sizeMembers, StringComparison.Ordinal));
+
+        var store = new RecordingStore(profile.SettingsPath);
+        WithClock((clock, menu, _) =>
+        {
+            WaitForSave(clock);
+            Assert.IsFalse(clock.HasSaveError);
+            Assert.AreEqual(0, clock.ClockSizeIndex);
+            Assert.AreEqual(new Size(180, 76), clock.RequestedClockSize);
+            Assert.IsTrue(clock.UseDarkTheme);
+            Assert.AreEqual(35, clock.DigitOpacityPercent);
+            Assert.IsTrue(clock.Use12Hour);
+            Assert.IsFalse(clock.Topmost);
+            Assert.AreEqual(1, store.Saves.Count);
+            var saved = new SettingsStore(profile.SettingsPath).Load();
+            Assert.AreEqual(SettingsReadStatus.Valid, saved.Status);
+            Assert.AreEqual(seeded with
+            {
+                Placement = saved.Settings.Placement, WidthDip = 180, HeightDip = 76
+            }, saved.Settings);
+            Assert.AreEqual(180d, saved.Settings.WidthDip);
+            Assert.AreEqual(76d, saved.Settings.HeightDip);
+            Assert.AreEqual(saved.Settings, store.Saves[0]);
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "09:59", dialog =>
+                Assert.AreEqual(0, dialog.SizeControl.SelectedIndex));
+            WaitForSave(clock);
+            Assert.AreEqual(1, store.Saves.Count);
+            Assert.AreEqual(new Size(180, 76), clock.RequestedClockSize);
+        }, store, 21);
+    }
+
+    [STATestMethod]
+    public void TooLargeSavedSizeIsFittedPersistedAndDoesNotGrowOnLargerScreen()
+    {
+        using var profile = new TemporarySettingsProfile();
+        ClockMonitor primary = WindowPlacement.GetMonitors().Single(m => m.IsPrimary);
+        var small = new ClockMonitor(primary.Id,
+            new Rect(primary.WorkArea.Left, primary.WorkArea.Top, 400, 300), primary.Scale, primary.IsPrimary);
+        WithClock((clock, _, _) => WaitForSave(clock), new SettingsStore(profile.SettingsPath),
+            monitors: () => [small]);
+        SeedSettings(profile.SettingsPath, WatchSettings.Default with { WidthDip = 360, HeightDip = 152 });
+        var store = new RecordingStore(profile.SettingsPath);
+        double fittedWidth = 0;
+        double fittedHeight = 0;
+        WithClock((clock, menu, _) =>
+        {
+            WaitForSave(clock);
+            Assert.AreEqual(1, store.Saves.Count);
+            Size fitted = clock.RequestedClockSize;
+            Assert.IsTrue(fitted.Width < 360 && fitted.Width > 1, $"Width was {fitted.Width}.");
+            Assert.IsTrue(fitted.Height < 152 && fitted.Height > 1, $"Height was {fitted.Height}.");
+            Assert.AreEqual(360.0 / 152.0, fitted.Width / fitted.Height, 0.01);
+            Assert.AreEqual(-1, clock.ClockSizeIndex);
+            fittedWidth = fitted.Width;
+            fittedHeight = fitted.Height;
+            nint visual = new WindowInteropHelper(clock).Handle;
+            double scale = WindowPlacement.GetScale(visual);
+            Rect bounds = NativeBounds(visual);
+            Assert.IsTrue(small.WorkArea.Contains(bounds), $"Clock {bounds} exceeds {small.WorkArea}.");
+            Assert.AreEqual(fitted.Width * scale, bounds.Width, 1.5);
+            Assert.AreEqual(fitted.Height * scale, bounds.Height, 1.5);
+            Assert.AreEqual(bounds, NativeBounds(InputHost(visual)));
+            var saved = new SettingsStore(profile.SettingsPath).Load();
+            Assert.AreEqual(SettingsReadStatus.Valid, saved.Status);
+            Assert.AreEqual(fitted.Width, saved.Settings.WidthDip, 0.01);
+            Assert.AreEqual(fitted.Height, saved.Settings.HeightDip, 0.01);
+            Assert.AreEqual(saved.Settings, store.Saves[^1]);
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "21:59", dialog =>
+            {
+                Assert.AreEqual(-1, dialog.SizeControl.SelectedIndex);
+                dialog.Dispatcher.Invoke(() => { }, DispatcherPriority.Loaded);
+                Assert.AreEqual(fitted, clock.RequestedClockSize);
+            });
+            WaitForSave(clock);
+            Assert.AreEqual(new Size(fittedWidth, fittedHeight), clock.RequestedClockSize);
+        }, store, 21, () => [small]);
+
+        var large = new ClockMonitor(primary.Id,
+            new Rect(primary.WorkArea.Left, primary.WorkArea.Top, 1600, 1000), primary.Scale, primary.IsPrimary);
+        WithClock((clock, menu, _) =>
+        {
+            WaitForSave(clock);
+            Assert.AreEqual(fittedWidth, clock.RequestedClockSize.Width, 0.01);
+            Assert.AreEqual(fittedHeight, clock.RequestedClockSize.Height, 0.01);
+            Assert.AreEqual(-1, clock.ClockSizeIndex);
+            nint visual = new WindowInteropHelper(clock).Handle;
+            double scale = WindowPlacement.GetScale(visual);
+            Rect bounds = NativeBounds(visual);
+            Assert.IsTrue(large.WorkArea.Contains(bounds), $"Clock {bounds} exceeds {large.WorkArea}.");
+            Assert.AreEqual(Math.Round(fittedWidth * scale), bounds.Width, 1.0);
+            Assert.AreEqual(Math.Round(fittedHeight * scale), bounds.Height, 1.0);
+            var saved = new SettingsStore(profile.SettingsPath).Load();
+            Assert.AreEqual(SettingsReadStatus.Valid, saved.Status);
+            Assert.AreEqual(fittedWidth, saved.Settings.WidthDip, 0.01);
+            Assert.AreEqual(fittedHeight, saved.Settings.HeightDip, 0.01);
+            Assert.IsTrue(saved.Settings.WidthDip < 360, "The clock grew on a larger work area.");
+            Assert.IsTrue(saved.Settings.HeightDip < 152, "The clock grew on a larger work area.");
+        }, new SettingsStore(profile.SettingsPath), 21, () => [large]);
+    }
+
+    [STATestMethod]
+    [DataRow(1d, 4096d)]
+    [DataRow(4096d, 1d)]
+    public void ExtremeAspectSizeFitsToPersistableDipAndSurvivesRelaunch(double widthDip, double heightDip)
+    {
+        using var profile = new TemporarySettingsProfile();
+        ClockMonitor primary = WindowPlacement.GetMonitors().Single(m => m.IsPrimary);
+        WithClock((clock, _, _) => WaitForSave(clock), new SettingsStore(profile.SettingsPath));
+        SeedSettings(profile.SettingsPath, WatchSettings.Default with { WidthDip = widthDip, HeightDip = heightDip });
+
+        // The fitted pair can be committed by CaptureCurrentPlacement during close when a
+        // minimum physical window size makes UpdateDisplay return early; read it afterwards.
+        WithClock((clock, _, _) => WaitForSave(clock), new SettingsStore(profile.SettingsPath), 21);
+        var afterFit = new SettingsStore(profile.SettingsPath).Load();
+        Assert.AreEqual(SettingsReadStatus.Valid, afterFit.Status);
+        Assert.IsTrue(afterFit.Settings.WidthDip >= 1 && afterFit.Settings.WidthDip <= 4096,
+            $"Saved widthDip {afterFit.Settings.WidthDip} is outside [1, 4096].");
+        Assert.IsTrue(afterFit.Settings.HeightDip >= 1 && afterFit.Settings.HeightDip <= 4096,
+            $"Saved heightDip {afterFit.Settings.HeightDip} is outside [1, 4096].");
+        Assert.IsTrue(afterFit.Settings.WidthDip < widthDip || afterFit.Settings.HeightDip < heightDip,
+            "The clock was not fitted to the available work area.");
+        double fittedWidth = afterFit.Settings.WidthDip;
+        double fittedHeight = afterFit.Settings.HeightDip;
+
+        var store = new RecordingStore(profile.SettingsPath);
+        WithClock((clock, _, _) =>
+        {
+            WaitForSave(clock);
+            Assert.IsTrue(store.Saves.All(save =>
+                    Math.Abs(save.WidthDip - fittedWidth) < 1e-9 && Math.Abs(save.HeightDip - fittedHeight) < 1e-9),
+                "A relaunch rewrote the fitted size.");
+            var reloaded = new SettingsStore(profile.SettingsPath).Load();
+            Assert.AreEqual(SettingsReadStatus.Valid, reloaded.Status);
+            Assert.AreEqual(fittedWidth, reloaded.Settings.WidthDip, 1e-9);
+            Assert.AreEqual(fittedHeight, reloaded.Settings.HeightDip, 1e-9);
+            Assert.AreEqual(fittedWidth, clock.RequestedClockSize.Width, 1e-9);
+            Assert.AreEqual(fittedHeight, clock.RequestedClockSize.Height, 1e-9);
+            Assert.AreEqual(-1, clock.ClockSizeIndex);
+            nint visual = new WindowInteropHelper(clock).Handle;
+            double scale = WindowPlacement.GetScale(visual);
+            Rect bounds = NativeBounds(visual);
+            Assert.IsTrue(primary.WorkArea.Contains(bounds), $"Clock {bounds} exceeds {primary.WorkArea}.");
+            Size expected = WindowInputHost.FitClockSize(new Size(fittedWidth, fittedHeight),
+                primary.WorkArea, scale);
+            Assert.AreEqual(expected.Width, bounds.Width, 1.0);
+            Assert.AreEqual(expected.Height, bounds.Height, 1.0);
+        }, store, 21);
+        var final = new SettingsStore(profile.SettingsPath).Load();
+        Assert.AreEqual(SettingsReadStatus.Valid, final.Status);
+        Assert.AreEqual(fittedWidth, final.Settings.WidthDip, 1e-9);
+        Assert.AreEqual(fittedHeight, final.Settings.HeightDip, 1e-9);
+        Assert.IsTrue(store.Saves.All(save =>
+                Math.Abs(save.WidthDip - fittedWidth) < 1e-9 && Math.Abs(save.HeightDip - fittedHeight) < 1e-9),
+            "A relaunch rewrote the fitted size.");
+    }
+
+    [STATestMethod]
+    public void OpenSettingsSizeControlClearsPresetAfterLiveFit()
+    {
+        using var profile = new TemporarySettingsProfile();
+        ClockMonitor primary = WindowPlacement.GetMonitors().Single(m => m.IsPrimary);
+        var large = new ClockMonitor(primary.Id,
+            new Rect(primary.WorkArea.Left, primary.WorkArea.Top, 1600, 1000), primary.Scale, primary.IsPrimary);
+        ClockMonitor[] monitors = [large];
+        WithClock((clock, menu, _) =>
+        {
+            WaitForSave(clock);
+            clock.SetClockSize(2, null);
+            WaitForSave(clock);
+            Assert.AreEqual(2, clock.ClockSizeIndex);
+            Assert.AreEqual(new Size(360, 152), clock.RequestedClockSize);
+            var small = new ClockMonitor(primary.Id,
+                new Rect(primary.WorkArea.Left, primary.WorkArea.Top, 400, 300), primary.Scale, primary.IsPrimary);
+            ExerciseDialog(clock, menu, clock.SettingsMenuItem, true, "21:59",
+                dialog =>
+                {
+                    Assert.AreEqual(2, dialog.SizeControl.SelectedIndex);
+                    Assert.AreEqual(new Size(360, 152), clock.RequestedClockSize);
+                },
+                dialog =>
+                {
+                    monitors = [small];
+                    clock.QueueDisplayUpdate();
+                    WaitUntil(clock, () => clock.RequestedClockSize.Width < 360,
+                        "Live fit did not reduce the clock.");
+                    Assert.AreEqual(-1, clock.ClockSizeIndex);
+                    Assert.AreEqual(-1, dialog.SizeControl.SelectedIndex);
+                    Assert.IsTrue(dialog.IsVisible);
+                });
+            WaitForSave(clock);
+            Size fitted = clock.RequestedClockSize;
+            Assert.IsTrue(fitted.Width < 360 && fitted.Height < 152);
+            Assert.AreEqual(-1, clock.ClockSizeIndex);
+            var saved = new SettingsStore(profile.SettingsPath).Load();
+            Assert.AreEqual(SettingsReadStatus.Valid, saved.Status);
+            Assert.AreEqual(fitted.Width, saved.Settings.WidthDip, 0.01);
+            Assert.AreEqual(fitted.Height, saved.Settings.HeightDip, 0.01);
+        }, new SettingsStore(profile.SettingsPath), 21, () => monitors);
+    }
+
+    private static void SeedSettings(string path, WatchSettings settings)
+    {
+        var store = new SettingsStore(path);
+        WatchSettings current = store.Load().Settings;
+        store.SaveAsync(current with
+        {
+            WidthDip = settings.WidthDip,
+            HeightDip = settings.HeightDip
+        }).GetAwaiter().GetResult();
     }
 
     private static void AssertSaveWarning(SettingsWindow dialog)

@@ -30,6 +30,7 @@ public sealed class SettingsStoreTests
     private const string ValidJson = """
         {
           "theme":"Dark", "digitOpacity":35, "timeFormat":"12-hour", "alwaysOnTop":false,
+          "widthDip":180, "heightDip":76,
           "placement":{
             "monitorId":"DISPLAY2", "horizontalEdge":"Left", "verticalEdge":"Bottom",
             "horizontalOffsetDip":12.5, "verticalOffsetDip":24, "anchorX":-1200, "anchorY":850
@@ -136,14 +137,15 @@ public sealed class SettingsStoreTests
     }
 
     [TestMethod]
-    public async Task UnknownPropertiesAndSizeAreExcludedFromSavedSchema()
+    public async Task UnknownPropertiesIncludingLegacySizeAreExcludedFromSavedSchema()
     {
         using var profile = new TemporarySettingsProfile();
-        string json = ValidJson.Replace("\"theme\"", "\"width\":360,\"height\":152,\"sizeIndex\":2,\"extra\":{},\"theme\"", StringComparison.Ordinal)
+        string json = ValidJson.Replace("\"theme\"", "\"width\":360,\"height\":152,\"sizeIndex\":2,\"size\":\"360x152\",\"preset\":2,\"extra\":{},\"theme\"", StringComparison.Ordinal)
             .Replace("\"monitorId\"", "\"bounds\":[1,2,3,4],\"monitorId\"", StringComparison.Ordinal);
         File.WriteAllText(profile.SettingsPath, json);
         var store = new SettingsStore(profile.SettingsPath);
         var loaded = store.Load();
+        Assert.AreEqual(SettingsReadStatus.Valid, loaded.Status);
         Assert.AreEqual(Preferences, loaded.Settings);
         await store.SaveAsync(loaded.Settings);
         AssertSchema(profile.SettingsPath, Preferences);
@@ -231,12 +233,16 @@ public sealed class SettingsStoreTests
     {
         using var document = JsonDocument.Parse(File.ReadAllBytes(path));
         JsonElement root = document.RootElement;
-        CollectionAssert.AreEquivalent(new[] { "theme", "digitOpacity", "timeFormat", "alwaysOnTop", "placement" },
-            root.EnumerateObject().Select(p => p.Name).ToArray());
+        CollectionAssert.AreEquivalent(new[] { "theme", "digitOpacity", "timeFormat", "alwaysOnTop",
+            "widthDip", "heightDip", "placement" }, root.EnumerateObject().Select(p => p.Name).ToArray());
         Assert.AreEqual(expected.Theme, root.GetProperty("theme").GetString());
         Assert.AreEqual(expected.DigitOpacity, root.GetProperty("digitOpacity").GetInt32());
         Assert.AreEqual(expected.TimeFormat, root.GetProperty("timeFormat").GetString());
         Assert.AreEqual(expected.AlwaysOnTop, root.GetProperty("alwaysOnTop").GetBoolean());
+        Assert.AreEqual(JsonValueKind.Number, root.GetProperty("widthDip").ValueKind);
+        Assert.AreEqual(JsonValueKind.Number, root.GetProperty("heightDip").ValueKind);
+        Assert.AreEqual(expected.WidthDip, root.GetProperty("widthDip").GetDouble());
+        Assert.AreEqual(expected.HeightDip, root.GetProperty("heightDip").GetDouble());
         JsonElement placement = root.GetProperty("placement");
         CollectionAssert.AreEquivalent(new[] { "monitorId", "horizontalEdge", "verticalEdge", "horizontalOffsetDip",
             "verticalOffsetDip", "anchorX", "anchorY" }, placement.EnumerateObject().Select(p => p.Name).ToArray());
