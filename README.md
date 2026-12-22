@@ -197,4 +197,20 @@ dotnet publish src/FloatingWatch/FloatingWatch.csproj -c Release --no-restore -o
 
 ## 9. Фактические результаты проверки
 
-Будут добавлены задачей 2 плана 05-08 после выполнения чистого `git archive HEAD` с закреплённым SDK 11.0.100.
+**Дата (UTC):** 2026-12-22. **Проверенный снимок:** `git archive HEAD` из коммита `e34a02f19f2b172c3b85fd3ac41806764ac204e4` (HEAD на момент выполнения проверки). Снимок распакован в новый пустой каталог `C:\Users\User\AppData\Local\Temp\fw05-benchmark\baseline\final-head`; `.git` в нём отсутствует, файлов — 170. SHA-256 zip-архива: `a134cc3c48e2eb1399046a079a2183e1f704805ffbb5827aa4b7a9487f15bd68` (947731 байт). Все команды выполнялись из корня снимка с закреплённым SDK `C:\Users\User\.dotnet-sdk-11.0.100\dotnet.exe`; `dotnet --version` → `11.0.100`. Общий интервал проверки: `2026-12-22T18:06:28.156Z` — `2026-12-22T18:09:44.356Z`.
+
+| Команда | Код выхода | Фактическая длительность | SHA-256 сохранённого вывода |
+|---|---:|---:|---|
+| `dotnet --version` | 0 | 0.073 с | `ded1afb7e66a8bb3b039f2913a17cc112cc4361aa1bd5bec098209debc9fefbd` |
+| `dotnet restore FloatingWatch.slnx --locked-mode --source https://api.nuget.org/v3/index.json` | 0 | 0.575 с | `d367251df71485e1e7e1a9975ea48cce596b0decd7032b43575a8df73780d660` |
+| `dotnet build FloatingWatch.slnx --no-restore -warnaserror` | 0 | 2.646 с | `6d20410a9660d94d2fa00a5c99918c8c1395b95b668e88c1b6148a5c8bdee6d8` |
+| `dotnet test --solution FloatingWatch.slnx --no-build --no-restore --output Detailed` | 0 | 191.851 с | `be5d6ae14494e191ce229496f1b931c81b164e0de970be8aa9a9728bffd97a79` |
+| `dotnet publish src/FloatingWatch/FloatingWatch.csproj -c Release --no-restore -o .artifacts/publish` | 0 | 1.020 с | `3441f7538fd05d89972320f2969821655d7820dbae65bd4229c22c91c87fc6e1` |
+
+- **Восстановление:** код 0, `11.0.100`; предупреждений и ошибок `NU1903`/`NU1904` нет.
+- **Сборка:** код 0; `0 Warning(s)`, `0 Error(s)`.
+- **Полный тест:** код 0; `total: 214`, `failed: 0`, `succeeded: 214`, `skipped: 0`, `duration: 3m 11s 264ms`. Это `201 SAVE-04 + 13 RUN-01`; все 13 `SingleInstance`-тестов прошли, тесты `SettingsSizeTests`/`SettingsStoreTests`/`SettingsProcessTests`/`SettingsWindowTests`/`WindowPlacementTests` прошли, пропусков нет.
+- **Публикация Release:** код 0; `.artifacts\publish\FloatingWatch.exe` существует (74240 байт, SHA-256 `bdb14ae4cba0d1ad0244f9cb9a7ff6236a01740e2b9ef6fd27f1766a6a03f344`).
+- **Сохранённые доказательства этого прогона:** `C:\Users\User\AppData\Local\Temp\fw05-benchmark\final-head-evidence\final-head-check.json` и логи `version.log`, `restore.log`, `build.log`, `tests.log`, `publish.log` с зафиксированными хэшами выше.
+
+Проверка зелёная. После неё менялись только документы — этот раздел [README.md](README.md) и план-резюме (коммиты документации); исходники, тесты, `global.json`, пакеты и доказательства замеров не менялись. Прежняя фактическая проверка RUN-01 (214/214) описана в [docs/BUILD.md](docs/BUILD.md); её числа совпадают с этой проверкой по итоговому набору (расхождение длительности теста допустимо и относится к измерению времени конкретного запуска).
