@@ -102,6 +102,343 @@ public sealed class WatcherRepairTests
         scenario.AssertStillRunning();
         scenario.WaitForOutput(stdout: true, $"VERIFICATION PASSED episode={episodeId}");
     }
+
+    [TestMethod]
+    public void PersistentFailureStopsAfterSingleRepairAttempt()
+    {
+        using var scenario = new WatcherRepairScenario("persistent", repairAction: "broken");
+        string head = scenario.Git("rev-parse", "main");
+        scenario.StartWatcher();
+        scenario.WaitForStarted();
+        scenario.WriteSample("class Sample { public int Value = 42; }");
+        string statusAfterEdit = scenario.Git("status", "--porcelain");
+
+        JsonElement closed = scenario.WaitForClosed(1);
+        string episodeId = closed.GetProperty("episodeId").GetString()!;
+        Assert.AreEqual("repair-exhausted", closed.GetProperty("outcome").GetString());
+        Assert.AreEqual(1, closed.GetProperty("attemptsUsed").GetInt32());
+
+        List<JsonElement> finished = scenario.Events("repair.finished");
+        Assert.AreEqual(1, finished.Count);
+        Assert.AreEqual("committed", finished[0].GetProperty("outcome").GetString());
+        string branch = finished[0].GetProperty("branch").GetString()!;
+        Assert.IsTrue(scenario.Branches().Contains(branch), "the repair branch must remain after a failed retest.");
+
+        List<JsonElement> completed = scenario.Events("verification.completed");
+        Assert.AreEqual(2, completed.Count);
+        Assert.AreEqual("initial", completed[0].GetProperty("check").GetString());
+        Assert.IsFalse(completed[0].GetProperty("passed").GetBoolean());
+        Assert.AreEqual("after-repair", completed[1].GetProperty("check").GetString());
+        Assert.IsFalse(completed[1].GetProperty("passed").GetBoolean());
+        Assert.AreEqual("test", completed[1].GetProperty("failedStep").GetString());
+        CollectionAssert.AreEqual(
+            new[] { "restore", "build", "test", "restore", "build", "test" }, scenario.ReadMarker());
+        Assert.AreEqual(1, scenario.ReadLines("repair-invocations.txt").Length);
+
+        scenario.WaitForOutput(stdout: false, "REPAIR EXHAUSTED");
+        scenario.WaitForOutput(stdout: false, "episode=" + episodeId);
+        scenario.WaitForOutput(stdout: false, "branch=" + branch);
+        scenario.WaitForOutput(stdout: false, "step=test");
+        string exhaustedLine = scenario.Snapshot(false)
+            .Split('\n').Single(line => line.Contains("REPAIR EXHAUSTED", StringComparison.Ordinal));
+        StringAssert.Contains(exhaustedLine, "episode=" + episodeId);
+        StringAssert.Contains(exhaustedLine, "branch=" + branch);
+        StringAssert.Contains(exhaustedLine, "step=test");
+        StringAssert.Contains(closed.GetProperty("message").GetString(), "REPAIR EXHAUSTED");
+
+        string worktree = scenario.ReadText("repair-cwd.txt").Trim();
+        Assert.IsFalse(string.IsNullOrEmpty(worktree));
+        Assert.IsFalse(Directory.Exists(worktree), "the worktree must be removed after the failed retest.");
+        Assert.AreEqual(head, scenario.Git("rev-parse", "main"));
+        Assert.AreEqual("main", scenario.Git("branch", "--show-current"));
+        Assert.AreEqual(statusAfterEdit, scenario.Git("status", "--porcelain"));
+        Assert.AreEqual("class Sample { public int Value = 42; }", File.ReadAllText(scenario.SamplePath).Trim());
+
+        scenario.WriteSampleBytes(File.ReadAllBytes(scenario.SamplePath));
+        Thread.Sleep(1200);
+        Assert.AreEqual(1, scenario.Events("episode.opened").Count);
+        Assert.AreEqual(1, scenario.Events("episode.closed").Count);
+        Assert.AreEqual(2, scenario.Events("verification.completed").Count);
+        Assert.AreEqual(1, scenario.ReadLines("repair-invocations.txt").Length);
+        Assert.AreEqual(6, scenario.ReadMarker().Length);
+        scenario.AssertStillRunning();
+    }
+
+    [TestMethod]
+    public void NewExternalEditOpensNewEpisodeWithOneAttempt()
+    {
+        using var scenario = new WatcherRepairScenario("new-episode", repairAction: "broken");
+        scenario.StartWatcher();
+        scenario.WaitForStarted();
+        scenario.WriteSample("class Sample { public int Value = 42; }");
+        JsonElement firstClosed = scenario.WaitForClosed(1);
+        string firstEpisode = firstClosed.GetProperty("episodeId").GetString()!;
+        Assert.AreEqual("repair-exhausted", firstClosed.GetProperty("outcome").GetString());
+
+        scenario.WriteSample("class Sample { public int Value = 43; }");
+        JsonElement secondClosed = scenario.WaitForClosed(2);
+        string secondEpisode = secondClosed.GetProperty("episodeId").GetString()!;
+        Assert.AreNotEqual(firstEpisode, secondEpisode);
+        Assert.AreEqual("repair-exhausted", secondClosed.GetProperty("outcome").GetString());
+        Assert.AreEqual(1, secondClosed.GetProperty("attemptsUsed").GetInt32());
+
+        List<JsonElement> opened = scenario.Events("episode.opened");
+        Assert.AreEqual(2, opened.Count);
+        Assert.AreNotEqual(opened[0].GetProperty("fingerprint").GetString(),
+            opened[1].GetProperty("fingerprint").GetString());
+        Assert.AreEqual(4, scenario.Events("verification.completed").Count);
+        Assert.AreEqual(2, scenario.Events("repair.started").Count);
+        Assert.AreEqual(2, scenario.Events("repair.finished").Count);
+        Assert.AreEqual(2, scenario.ReadLines("repair-invocations.txt").Length);
+        Assert.AreEqual(12, scenario.ReadMarker().Length);
+
+        Thread.Sleep(1200);
+        Assert.AreEqual(2, scenario.Events("episode.opened").Count);
+        Assert.AreEqual(2, scenario.Events("episode.closed").Count);
+        Assert.AreEqual(4, scenario.Events("verification.completed").Count);
+        Assert.AreEqual(2, scenario.ReadLines("repair-invocations.txt").Length);
+        Assert.AreEqual(12, scenario.ReadMarker().Length);
+        scenario.AssertStillRunning();
+    }
+
+    [TestMethod]
+    public void OwnRepairEditsDoNotOpenEpisodeOrResetBudget()
+    {
+        using var scenario = new WatcherRepairScenario("own-edits", repairAction: "fix");
+        string head = scenario.Git("rev-parse", "HEAD");
+        scenario.StartWatcher();
+        scenario.WaitForStarted();
+        scenario.WriteSample("class Sample { public int Value = 42; }");
+        JsonElement closed = scenario.WaitForClosed(1);
+        Assert.AreEqual("succeeded", closed.GetProperty("outcome").GetString());
+        Assert.AreEqual(1, closed.GetProperty("attemptsUsed").GetInt32());
+        string worktree = scenario.ReadText("repair-cwd.txt").Trim();
+        Assert.IsFalse(string.IsNullOrEmpty(worktree));
+        Assert.AreEqual(1, scenario.Events("episode.opened").Count);
+        Assert.AreEqual(2, scenario.Events("verification.completed").Count);
+        Assert.AreEqual(1, scenario.ReadLines("repair-invocations.txt").Length);
+
+        // The repair command's edits and the worktree cleanup happened under stateDirectory and must stay invisible.
+        Thread.Sleep(1500);
+        Assert.AreEqual(1, scenario.Events("episode.opened").Count);
+        Assert.AreEqual(1, scenario.Events("episode.closed").Count);
+        Assert.AreEqual(2, scenario.Events("verification.completed").Count);
+        Assert.AreEqual(1, scenario.Events("repair.started").Count);
+        Assert.AreEqual(1, scenario.ReadLines("repair-invocations.txt").Length);
+        Assert.AreEqual(6, scenario.ReadMarker().Length);
+        Assert.IsFalse(Directory.Exists(worktree));
+        Assert.AreEqual(head, scenario.Git("rev-parse", "HEAD"));
+        Assert.AreEqual("main", scenario.Git("branch", "--show-current"));
+        scenario.AssertStillRunning();
+    }
+
+    [TestMethod]
+    public void VerificationFailureWithoutRepairClosesWithZeroAttempts()
+    {
+        using var scenario = new WatcherRepairScenario("no-repair", repairEnabled: false);
+        string head = scenario.Git("rev-parse", "main");
+        scenario.StartWatcher();
+        scenario.WaitForStarted();
+        scenario.WriteSample("class Sample { public int Value = 42; }");
+        string statusAfterEdit = scenario.Git("status", "--porcelain");
+
+        JsonElement closed = scenario.WaitForClosed(1);
+        string episodeId = closed.GetProperty("episodeId").GetString()!;
+        Assert.AreEqual("verification-failed", closed.GetProperty("outcome").GetString());
+        Assert.AreEqual(0, closed.GetProperty("attemptsUsed").GetInt32());
+        Assert.AreEqual(1, scenario.Events("verification.completed").Count);
+        Assert.IsFalse(scenario.Events("verification.completed")[0].GetProperty("passed").GetBoolean());
+        Assert.AreEqual(0, scenario.Events("repair.started").Count);
+        Assert.AreEqual(0, scenario.Events("repair.finished").Count);
+        Assert.AreEqual(0, scenario.ReadLines("repair-invocations.txt").Length);
+        Assert.AreEqual(3, scenario.ReadMarker().Length);
+        Assert.IsFalse(Directory.Exists(Path.Combine(scenario.Root, "artifacts", "watcher", "repair")));
+        Assert.AreEqual("main", string.Join(",", scenario.Branches()));
+        scenario.WaitForOutput(stdout: false, "VERIFICATION FAILED");
+        scenario.WaitForOutput(stdout: false, "episode=" + episodeId);
+        scenario.WaitForOutput(stdout: false, "step=test");
+
+        scenario.WriteSampleBytes(File.ReadAllBytes(scenario.SamplePath));
+        Thread.Sleep(1200);
+        Assert.AreEqual(1, scenario.Events("episode.opened").Count);
+        Assert.AreEqual(1, scenario.Events("episode.closed").Count);
+        Assert.AreEqual(1, scenario.Events("verification.completed").Count);
+        Assert.AreEqual(3, scenario.ReadMarker().Length);
+        Assert.AreEqual(head, scenario.Git("rev-parse", "main"));
+        Assert.AreEqual(statusAfterEdit, scenario.Git("status", "--porcelain"));
+        scenario.AssertStillRunning();
+    }
+
+    [TestMethod]
+    public void RepairCommandNonZeroExitWithFixStillCommitsAndRetests()
+    {
+        using var scenario = new WatcherRepairScenario("nonzero-fix", repairAction: "nonzero-fix");
+        scenario.StartWatcher();
+        scenario.WaitForStarted();
+        scenario.WriteSample("class Sample { public int Value = 42; }");
+        JsonElement closed = scenario.WaitForClosed(1);
+        string episodeId = closed.GetProperty("episodeId").GetString()!;
+        Assert.AreEqual("succeeded", closed.GetProperty("outcome").GetString());
+        Assert.AreEqual(1, closed.GetProperty("attemptsUsed").GetInt32());
+
+        List<JsonElement> finished = scenario.Events("repair.finished");
+        Assert.AreEqual(1, finished.Count);
+        Assert.AreEqual("committed", finished[0].GetProperty("outcome").GetString());
+        Assert.AreEqual(7, finished[0].GetProperty("exitCode").GetInt32());
+        Assert.IsFalse(finished[0].GetProperty("timedOut").GetBoolean());
+        string branch = finished[0].GetProperty("branch").GetString()!;
+        string commit = finished[0].GetProperty("commit").GetString()!;
+        Assert.AreEqual(40, commit.Length);
+        Assert.AreEqual(commit, scenario.Git("rev-parse", branch));
+        Assert.AreEqual("1", scenario.Git("rev-list", "--count", $"main..{branch}"));
+
+        List<JsonElement> completed = scenario.Events("verification.completed");
+        Assert.AreEqual(2, completed.Count);
+        Assert.IsFalse(completed[0].GetProperty("passed").GetBoolean());
+        Assert.AreEqual("after-repair", completed[1].GetProperty("check").GetString());
+        Assert.IsTrue(completed[1].GetProperty("passed").GetBoolean());
+        Assert.AreEqual(1, scenario.ReadLines("repair-invocations.txt").Length);
+        CollectionAssert.AreEqual(
+            new[] { "restore", "build", "test", "restore", "build", "test" }, scenario.ReadMarker());
+        scenario.WaitForOutput(stdout: true, $"VERIFICATION PASSED episode={episodeId}");
+        Assert.AreEqual("main", scenario.Git("branch", "--show-current"));
+        scenario.AssertStillRunning();
+    }
+
+    [TestMethod]
+    public void RepairCommandWithoutChangesLeavesNoBranchOrCommitButRetests()
+    {
+        using var scenario = new WatcherRepairScenario("no-change", repairAction: "none");
+        string head = scenario.Git("rev-parse", "main");
+        scenario.StartWatcher();
+        scenario.WaitForStarted();
+        scenario.WriteSample("class Sample { public int Value = 42; }");
+        string statusAfterEdit = scenario.Git("status", "--porcelain");
+
+        JsonElement closed = scenario.WaitForClosed(1);
+        string episodeId = closed.GetProperty("episodeId").GetString()!;
+        Assert.AreEqual("repair-exhausted", closed.GetProperty("outcome").GetString());
+        Assert.AreEqual(1, closed.GetProperty("attemptsUsed").GetInt32());
+
+        List<JsonElement> finished = scenario.Events("repair.finished");
+        Assert.AreEqual(1, finished.Count);
+        Assert.AreEqual("no-change", finished[0].GetProperty("outcome").GetString());
+        Assert.AreEqual(JsonValueKind.Null, finished[0].GetProperty("commit").ValueKind);
+        Assert.AreEqual(0, finished[0].GetProperty("exitCode").GetInt32());
+        Assert.IsFalse(finished[0].GetProperty("timedOut").GetBoolean());
+        string branch = finished[0].GetProperty("branch").GetString()!;
+        Assert.IsTrue(branch.StartsWith("fix/auto-", StringComparison.Ordinal));
+
+        List<JsonElement> completed = scenario.Events("verification.completed");
+        Assert.AreEqual(2, completed.Count);
+        Assert.AreEqual("after-repair", completed[1].GetProperty("check").GetString());
+        Assert.IsFalse(completed[1].GetProperty("passed").GetBoolean());
+        Assert.AreEqual("test", completed[1].GetProperty("failedStep").GetString());
+        CollectionAssert.AreEqual(
+            new[] { "restore", "build", "test", "restore", "build", "test" }, scenario.ReadMarker());
+        Assert.AreEqual(1, scenario.ReadLines("repair-invocations.txt").Length);
+        Assert.AreEqual("main", string.Join(",", scenario.Branches()),
+            "a no-change repair must not leave a branch behind.");
+        string worktree = scenario.ReadText("repair-cwd.txt").Trim();
+        Assert.IsFalse(string.IsNullOrEmpty(worktree));
+        Assert.IsFalse(Directory.Exists(worktree), "the no-change worktree must be removed.");
+        Assert.AreEqual(1, scenario.RunGit("show-ref", "--verify", "--quiet", $"refs/heads/{branch}").ExitCode);
+        scenario.WaitForOutput(stdout: false, "REPAIR EXHAUSTED");
+        scenario.WaitForOutput(stdout: false, "episode=" + episodeId);
+        scenario.WaitForOutput(stdout: false, "branch=" + branch);
+
+        Assert.AreEqual(head, scenario.Git("rev-parse", "main"));
+        Assert.AreEqual(statusAfterEdit, scenario.Git("status", "--porcelain"));
+        Assert.AreEqual("class Sample { public int Value = 42; }", File.ReadAllText(scenario.SamplePath).Trim());
+        scenario.WriteSampleBytes(File.ReadAllBytes(scenario.SamplePath));
+        Thread.Sleep(1200);
+        Assert.AreEqual(1, scenario.Events("episode.opened").Count);
+        Assert.AreEqual(2, scenario.Events("verification.completed").Count);
+        Assert.AreEqual(1, scenario.ReadLines("repair-invocations.txt").Length);
+        scenario.AssertStillRunning();
+    }
+
+    [TestMethod]
+    public void RepairCommandTimeoutKillsProcessTreeAndConsumesAttempt()
+    {
+        using var scenario = new WatcherRepairScenario("timeout-fix", repairAction: "timeout-fix",
+            repairTimeoutSeconds: 2);
+        string head = scenario.Git("rev-parse", "main");
+        scenario.StartWatcher();
+        scenario.WaitForStarted();
+        var stopwatch = Stopwatch.StartNew();
+        scenario.WriteSample("class Sample { public int Value = 42; }");
+        JsonElement closed = scenario.WaitForClosed(1);
+        stopwatch.Stop();
+        Assert.IsTrue(stopwatch.Elapsed < TimeSpan.FromSeconds(20),
+            $"the watcher must not hang after a repair timeout (took {stopwatch.Elapsed}).");
+        Assert.AreEqual("succeeded", closed.GetProperty("outcome").GetString());
+        Assert.AreEqual(1, closed.GetProperty("attemptsUsed").GetInt32());
+
+        List<JsonElement> finished = scenario.Events("repair.finished");
+        Assert.AreEqual(1, finished.Count);
+        Assert.AreEqual("committed", finished[0].GetProperty("outcome").GetString());
+        Assert.IsTrue(finished[0].GetProperty("timedOut").GetBoolean());
+        Assert.AreNotEqual(JsonValueKind.Null, finished[0].GetProperty("commit").ValueKind);
+        List<JsonElement> completed = scenario.Events("verification.completed");
+        Assert.AreEqual(2, completed.Count);
+        Assert.AreEqual("after-repair", completed[1].GetProperty("check").GetString());
+        Assert.IsTrue(completed[1].GetProperty("passed").GetBoolean());
+        Assert.AreEqual(1, scenario.ReadLines("repair-invocations.txt").Length);
+
+        string tickerPath = Path.Combine(scenario.Root, "ticker.txt");
+        scenario.WaitFor(() => File.Exists(tickerPath) && new FileInfo(tickerPath).Length > 0,
+            TimeSpan.FromSeconds(5), "the repair command's child ticker must have written before the timeout.");
+        Thread.Sleep(500);
+        long tickerLength = new FileInfo(tickerPath).Length;
+        Thread.Sleep(2500);
+        Assert.AreEqual(tickerLength, new FileInfo(tickerPath).Length,
+            "the ticker child process must stop after the repair timeout kills the process tree.");
+        Assert.AreEqual(head, scenario.Git("rev-parse", "main"));
+        Assert.AreEqual("main", scenario.Git("branch", "--show-current"));
+        scenario.AssertStillRunning();
+    }
+
+    [TestMethod]
+    public void GitSetupFailureIsReportedWithoutTouchingMainTree()
+    {
+        using var scenario = new WatcherRepairScenario("git-failure", repairAction: "fix", gitInitialize: false);
+        scenario.StartWatcher();
+        scenario.WaitForStarted();
+        scenario.WriteSample("class Sample { public int Value = 42; }");
+        JsonElement closed = scenario.WaitForClosed(1);
+        string episodeId = closed.GetProperty("episodeId").GetString()!;
+        Assert.AreEqual("repair-exhausted", closed.GetProperty("outcome").GetString());
+        Assert.AreEqual(1, closed.GetProperty("attemptsUsed").GetInt32());
+
+        List<JsonElement> started = scenario.Events("repair.started");
+        Assert.AreEqual(1, started.Count);
+        string branch = started[0].GetProperty("branch").GetString()!;
+        List<JsonElement> finished = scenario.Events("repair.finished");
+        Assert.AreEqual(1, finished.Count);
+        Assert.AreEqual("failed", finished[0].GetProperty("outcome").GetString());
+        Assert.AreEqual(JsonValueKind.Null, finished[0].GetProperty("commit").ValueKind);
+        Assert.IsFalse(string.IsNullOrWhiteSpace(finished[0].GetProperty("message").GetString()));
+        Assert.AreEqual(1, scenario.Events("verification.completed").Count,
+            "a failed git setup must not retest in a non-existent worktree.");
+        Assert.AreEqual(3, scenario.ReadMarker().Length);
+        Assert.AreEqual(0, scenario.ReadLines("repair-invocations.txt").Length,
+            "the external command must not run when the worktree cannot be created.");
+        Assert.IsFalse(Directory.Exists(Path.Combine(scenario.Root, "artifacts", "watcher", "repair")),
+            "no worktree may remain after a git setup failure.");
+        scenario.WaitForOutput(stdout: false, "REPAIR EXHAUSTED");
+        scenario.WaitForOutput(stdout: false, "episode=" + episodeId);
+        scenario.WaitForOutput(stdout: false, "branch=" + branch);
+        Assert.AreEqual("class Sample { public int Value = 42; }", File.ReadAllText(scenario.SamplePath).Trim());
+
+        scenario.WriteSampleBytes(File.ReadAllBytes(scenario.SamplePath));
+        Thread.Sleep(1200);
+        Assert.AreEqual(1, scenario.Events("episode.opened").Count);
+        Assert.AreEqual(1, scenario.Events("repair.started").Count);
+        Assert.AreEqual(1, scenario.Events("repair.finished").Count);
+        Assert.AreEqual(1, scenario.Events("verification.completed").Count);
+        scenario.AssertStillRunning();
+    }
 }
 
 internal sealed class WatcherRepairScenario : IDisposable
