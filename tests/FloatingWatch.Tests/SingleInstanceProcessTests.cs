@@ -15,7 +15,8 @@ namespace FloatingWatch.Tests;
 public sealed class SingleInstanceProcessTests
 {
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(20);
-    private static readonly TimeSpan ExitTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan QuietExitTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan ExitTimeout = TimeSpan.FromSeconds(15);
     private const uint GW_OWNER = 4;
 
     [TestMethod]
@@ -83,6 +84,85 @@ public sealed class SingleInstanceProcessTests
         CollectionAssert.AreEqual(before.SettingsBytes, after.SettingsBytes,
             "The first instance's settings.json must stay byte-for-byte identical.");
         Assert.IsFalse(first.HasExited, "The first instance must keep running.");
+    }
+
+    [TestMethod]
+    public void SecondInstanceExitsQuietlyWhileFirstSettingsFileIsExclusivelyLocked()
+    {
+        using var scenario = new InstanceScenario("locked-settings");
+        string settingsPath = scenario.SettingsPath(scenario.Profile);
+        Process first = scenario.Start(scenario.Profile);
+        ClockState before = WaitForStableClock(first, settingsPath, "first instance");
+
+        // Hold the first instance's settings.json exclusively. A second copy that read
+        // or wrote settings before checking the instance lock would fail or create a window.
+        using (new FileStream(settingsPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            Process second = scenario.Start(scenario.Profile);
+            RunResult result = WaitForQuietExit(second, "second instance with exclusively locked settings");
+            Assert.AreEqual(0, result.ExitCode,
+                "The second instance must exit with code 0 even when settings are locked.");
+            Assert.IsEmpty(result.VisibleWindows,
+                "The second instance must not create a window when settings are locked.");
+            Assert.AreEqual("", result.StandardOutput, "The second instance must not write to stdout.");
+            Assert.AreEqual("", result.StandardError, "The second instance must not write to stderr.");
+            Assert.IsFalse(first.HasExited, "The first instance must keep running.");
+        }
+
+        CollectionAssert.AreEqual(before.SettingsBytes, File.ReadAllBytes(settingsPath),
+            "The second launch must not change settings while the file is locked.");
+        ClockState after = CaptureClock(first, settingsPath);
+        Assert.AreEqual(before.Windows, after.Windows, "The first instance's windows must not change.");
+    }
+
+    [TestMethod]
+    public void SimultaneousLaunchesLeaveExactlyOneInstance()
+    {
+        using var scenario = new InstanceScenario("simultaneous");
+        string settingsPath = scenario.SettingsPath(scenario.Profile);
+
+        // Start both processes back to back, within the same few milliseconds.
+        Process first = scenario.Start(scenario.Profile);
+        Process second = scenario.Start(scenario.Profile);
+
+        (Process winner, Process loser, RunResult loserResult) =
+            WaitForOneSurvivor(first, second, "simultaneous launches");
+        Assert.AreEqual(0, loserResult.ExitCode, "The losing simultaneous launch must exit with code 0.");
+        Assert.AreEqual("", loserResult.StandardOutput, "The losing launch must not write to stdout.");
+        Assert.AreEqual("", loserResult.StandardError, "The losing launch must not write to stderr.");
+        Assert.IsEmpty(loserResult.VisibleWindows, "The losing launch must not show any window.");
+        Assert.IsNull(FindClockWindows((uint)loser.Id),
+            "The losing launch must not own a clock window pair.");
+        Assert.IsNotNull(FindClockWindows((uint)winner.Id),
+            "The winning launch must own the only clock window pair.");
+        Assert.IsFalse(winner.HasExited, "The winning launch must stay alive.");
+
+        ClockState settled = WaitForStableClock(winner, settingsPath, "winning simultaneous launch");
+        AssertValidSettingsJson(settled.SettingsBytes);
+        Thread.Sleep(300);
+        Assert.IsFalse(winner.HasExited, "The winner must still be running after the loser exits.");
+        CollectionAssert.AreEqual(settled.SettingsBytes, File.ReadAllBytes(settingsPath),
+            "No second writer may change the winner's settings after the loser has exited.");
+        Assert.AreEqual(settled.Windows, CaptureClock(winner, settingsPath).Windows,
+            "The winner's window pair must remain the only clock windows.");
+    }
+
+    [TestMethod]
+    public void CrashReleasesLockImmediately()
+    {
+        using var scenario = new InstanceScenario("crash-release");
+        string settingsPath = scenario.SettingsPath(scenario.Profile);
+        Process first = scenario.Start(scenario.Profile);
+        WaitForStableClock(first, settingsPath, "first instance before Kill");
+
+        first.Kill(entireProcessTree: true);
+        Assert.IsTrue(first.WaitForExit((int)ExitTimeout.TotalMilliseconds),
+            "Kill did not terminate the first clock.");
+
+        // No delay, no reset: the OS closed the mutex handle with the process.
+        Process relaunched = scenario.Start(scenario.Profile);
+        WaitForStableClock(relaunched, settingsPath, "instance launched immediately after Kill");
+        Assert.IsFalse(relaunched.HasExited, "The clock launched after a crash must stay alive.");
     }
 
     // ----- helpers -----
@@ -182,9 +262,9 @@ public sealed class SingleInstanceProcessTests
         while (!process.HasExited)
         {
             CollectVisibleWindows(process.Id, visible);
-            if (watch.Elapsed > ExitTimeout)
+            if (watch.Elapsed > QuietExitTimeout)
             {
-                Assert.Fail($"{label}: the process did not exit within {ExitTimeout.TotalSeconds} s " +
+                Assert.Fail($"{label}: the process did not exit within {QuietExitTimeout.TotalSeconds} s " +
                             $"and had {visible.Count} visible window(s): {string.Join("; ", visible)}.");
             }
 
@@ -194,6 +274,73 @@ public sealed class SingleInstanceProcessTests
         CollectVisibleWindows(process.Id, visible);
         return new RunResult(process.ExitCode, process.StandardOutput.ReadToEnd(),
             process.StandardError.ReadToEnd(), visible);
+    }
+
+    private static (Process Winner, Process Loser, RunResult LoserResult) WaitForOneSurvivor(
+        Process first, Process second, string label)
+    {
+        Process[] processes = [first, second];
+        var visible = new Dictionary<int, List<string>>();
+        var results = new Dictionary<int, RunResult>();
+        foreach (Process process in processes)
+        {
+            visible[process.Id] = [];
+        }
+
+        var watch = Stopwatch.StartNew();
+        while (watch.Elapsed < StartupTimeout)
+        {
+            foreach (Process process in processes)
+            {
+                if (!process.HasExited)
+                {
+                    CollectVisibleWindows(process.Id, visible[process.Id]);
+                }
+            }
+
+            foreach (Process process in processes)
+            {
+                if (process.HasExited && !results.ContainsKey(process.Id))
+                {
+                    results[process.Id] = new RunResult(process.ExitCode, process.StandardOutput.ReadToEnd(),
+                        process.StandardError.ReadToEnd(), visible[process.Id].ToArray());
+                }
+            }
+
+            Process? winner = processes.FirstOrDefault(process =>
+                !process.HasExited && FindClockWindows((uint)process.Id) is not null);
+            Process? loser = processes.FirstOrDefault(process =>
+                process != winner && results.ContainsKey(process.Id));
+            if (winner is not null && loser is not null)
+            {
+                return (winner, loser, results[loser.Id]);
+            }
+
+            if (results.Count == 2)
+            {
+                Assert.Fail($"{label}: both processes exited: " + string.Join(", ",
+                    results.Select(pair => $"pid {pair.Key} code {pair.Value.ExitCode}")) + ".");
+            }
+
+            Thread.Sleep(10);
+        }
+
+        Assert.Fail($"{label}: expected exactly one live clock instance within " +
+                    $"{StartupTimeout.TotalSeconds} s; first exited={first.HasExited}, " +
+                    $"second exited={second.HasExited}, visible windows first={visible[first.Id].Count}, " +
+                    $"second={visible[second.Id].Count}.");
+        throw new InvalidOperationException();
+    }
+
+    private static void AssertValidSettingsJson(byte[] bytes)
+    {
+        using System.Text.Json.JsonDocument document = System.Text.Json.JsonDocument.Parse(bytes);
+        Assert.AreEqual(System.Text.Json.JsonValueKind.Object, document.RootElement.ValueKind,
+            "The winner's settings.json must be a JSON object.");
+        Assert.IsTrue(document.RootElement.TryGetProperty("widthDip", out _),
+            "The winner's settings.json must contain widthDip.");
+        Assert.IsTrue(document.RootElement.TryGetProperty("heightDip", out _),
+            "The winner's settings.json must contain heightDip.");
     }
 
     private static ClockState WaitForStableClock(Process process, string settingsPath, string label)
