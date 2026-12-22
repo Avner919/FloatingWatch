@@ -33,6 +33,17 @@ dotnet run --project src/FloatingWatch/FloatingWatch.csproj --no-build
 
 Для проверки опубликованной версии после закрытия первой копии запустите `.artifacts\publish\FloatingWatch.exe`.
 
+## Фоновая проверка изменений
+
+Фоновый watcher и его контракт описаны в [docs/WATCHER.md](WATCHER.md). Публикация и запуск из копии вне выходного каталога решаемой сборки:
+
+```powershell
+dotnet publish src/FloatingWatch.Watcher/FloatingWatch.Watcher.csproj -c Debug --no-restore -o artifacts/watcher/host
+artifacts\watcher\host\FloatingWatch.Watcher.exe watch --config watcher.json
+```
+
+Запущенный exe нельзя перезаписать: проверка пересобирает решение, включая watcher, поэтому запускайте его из `artifacts\watcher\host`, а не из `src\FloatingWatch.Watcher\bin`. После изменения исходников watcher опубликуйте его заново и перезапустите вручную. Подробности о конфигурации, журнале, состоянии и команде исправления — в [docs/WATCHER.md](WATCHER.md).
+
 ## Фактические результаты
 
 Результаты сборки, тестов и проверок рабочего стола для каждого SHA фиксирует оркестратор в [заключении WPF](handoffs/01/wpf.md). Этот документ описывает процедуру. Сборка и интерактивные проверки патча в рамках роли WPF не запускались.
