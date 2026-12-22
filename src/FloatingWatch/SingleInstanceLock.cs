@@ -16,7 +16,10 @@ namespace FloatingWatch;
 internal sealed class SingleInstanceLock : IDisposable
 {
     private const string NamePrefix = @"Local\FloatingWatch.Instance.";
+#if DEBUG
     private const string DebugTestScopeVariable = "FLOATINGWATCH_TEST_INSTANCE_SCOPE";
+    private const int MaxDebugTestScopeLength = 64;
+#endif
     private Mutex? _mutex;
 
     private SingleInstanceLock(Mutex mutex)
@@ -25,9 +28,9 @@ internal sealed class SingleInstanceLock : IDisposable
     }
 
     internal static bool TryAcquireCurrent(out SingleInstanceLock? instanceLock) =>
-        TryAcquire(BuildCurrentName(), out instanceLock);
+        TryAcquire(CurrentName(), out instanceLock);
 
-    private static bool TryAcquire(string name, out SingleInstanceLock? instanceLock)
+    internal static bool TryAcquire(string name, out SingleInstanceLock? instanceLock)
     {
         Mutex mutex = new(initiallyOwned: true, name, out bool createdNew);
         if (!createdNew)
@@ -43,16 +46,34 @@ internal sealed class SingleInstanceLock : IDisposable
         return true;
     }
 
-    private static string BuildCurrentName()
+    /// <summary>
+    /// Builds the production lock name from explicit values. This overload never reads
+    /// the environment; it exists so the session/user scope can be unit-tested.
+    /// </summary>
+    internal static string BuildName(int sessionId, string userScope)
     {
-        int sessionId = Process.GetCurrentProcess().SessionId;
-        string name = $"{NamePrefix}{sessionId}.{GetCurrentUserScope()}";
+        ArgumentOutOfRangeException.ThrowIfNegative(sessionId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(userScope);
+        foreach (char character in userScope)
+        {
+            if (character is '\\' or '/')
+            {
+                throw new ArgumentException("The user scope must not contain path separators.", nameof(userScope));
+            }
+        }
+
+        return $"{NamePrefix}{sessionId}.{userScope}";
+    }
+
+    internal static string CurrentName()
+    {
+        string name = BuildName(Process.GetCurrentProcess().SessionId, GetCurrentUserScope());
 #if DEBUG
         // Test-only isolation. Release builds never read this variable.
-        string? testScope = Environment.GetEnvironmentVariable(DebugTestScopeVariable);
-        if (!string.IsNullOrWhiteSpace(testScope))
+        string? testScope = NormalizeDebugTestScope(Environment.GetEnvironmentVariable(DebugTestScopeVariable));
+        if (testScope is not null)
         {
-            name += "." + testScope.Trim();
+            name += "." + testScope;
         }
 #endif
         return name;
@@ -77,6 +98,26 @@ internal sealed class SingleInstanceLock : IDisposable
 
         return "user-" + Sanitize(Environment.UserDomainName + "-" + Environment.UserName);
     }
+
+#if DEBUG
+    private static string? NormalizeDebugTestScope(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length > MaxDebugTestScopeLength)
+        {
+            return null;
+        }
+
+        foreach (char character in value)
+        {
+            if (!char.IsAsciiLetterOrDigit(character) && character != '-')
+            {
+                return null;
+            }
+        }
+
+        return value;
+    }
+#endif
 
     private static string Sanitize(string value)
     {
