@@ -208,6 +208,13 @@ internal sealed class WatchedPathFilter
     }
 }
 
+internal readonly record struct SnapshotFingerprintResult(bool IsComplete, string? Fingerprint)
+{
+    public static SnapshotFingerprintResult Complete(string fingerprint) => new(true, fingerprint);
+
+    public static SnapshotFingerprintResult Incomplete => new(false, null);
+}
+
 internal sealed class SnapshotFingerprint
 {
     private const int BufferSize = 81920;
@@ -222,13 +229,19 @@ internal sealed class SnapshotFingerprint
         _filter = filter;
     }
 
-    public string Compute()
+    public SnapshotFingerprintResult Compute()
     {
         var files = new List<(string Relative, string Full)>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string target in _watchTargets)
         {
-            foreach (string file in EnumerateFiles(target))
+            var discovered = new List<string>();
+            if (!TryEnumerateFiles(target, discovered))
+            {
+                return SnapshotFingerprintResult.Incomplete;
+            }
+
+            foreach (string file in discovered)
             {
                 if (!_filter.IsWatched(file) || !seen.Add(file))
                 {
@@ -248,56 +261,62 @@ internal sealed class SnapshotFingerprint
             {
                 using var stream = new FileStream(full, FileMode.Open, FileAccess.Read,
                     FileShare.ReadWrite | FileShare.Delete, BufferSize, FileOptions.SequentialScan);
+                using IncrementalHash fileHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                 byte[] pathBytes = Encoding.UTF8.GetBytes(relative.Replace('\\', '/'));
-                hash.AppendData(pathBytes);
-                hash.AppendData([0]);
+                fileHash.AppendData(pathBytes);
+                fileHash.AppendData([0]);
                 long length = stream.Length;
-                hash.AppendData(BitConverter.GetBytes(length));
+                fileHash.AppendData(BitConverter.GetBytes(length));
                 int read;
                 long total = 0;
                 while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
                 {
-                    hash.AppendData(buffer, 0, read);
+                    fileHash.AppendData(buffer, 0, read);
                     total += read;
                 }
 
                 if (total != length)
                 {
-                    hash.AppendData(BitConverter.GetBytes(total));
+                    fileHash.AppendData(BitConverter.GetBytes(total));
                 }
+
+                // The shared hash learns only about files that were read in full.
+                hash.AppendData(fileHash.GetHashAndReset());
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException)
             {
-                // An inaccessible file neither crashes the watcher nor counts as an edit.
+                // A partially visible snapshot must never be compared with the last known fingerprint.
+                return SnapshotFingerprintResult.Incomplete;
             }
         }
 
-        return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+        return SnapshotFingerprintResult.Complete(
+            Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant());
     }
 
-    private IEnumerable<string> EnumerateFiles(string target)
+    private bool TryEnumerateFiles(string target, List<string> output)
     {
         if (File.Exists(target))
         {
-            yield return target;
-            yield break;
+            output.Add(target);
+            return true;
         }
 
         if (!Directory.Exists(target))
         {
-            yield break;
+            return true;
         }
 
         try
         {
             if ((File.GetAttributes(target) & FileAttributes.ReparsePoint) != 0)
             {
-                yield break;
+                return true;
             }
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException)
         {
-            yield break;
+            return false;
         }
 
         var pending = new Stack<string>();
@@ -310,9 +329,9 @@ internal sealed class SnapshotFingerprint
             {
                 children = Directory.GetFileSystemEntries(directory);
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException)
             {
-                continue;
+                return false;
             }
 
             foreach (string child in children)
@@ -322,9 +341,9 @@ internal sealed class SnapshotFingerprint
                 {
                     attributes = File.GetAttributes(child);
                 }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException)
                 {
-                    continue;
+                    return false;
                 }
 
                 if ((attributes & FileAttributes.ReparsePoint) != 0)
@@ -342,9 +361,11 @@ internal sealed class SnapshotFingerprint
                     continue;
                 }
 
-                yield return child;
+                output.Add(child);
             }
         }
+
+        return true;
     }
 }
 

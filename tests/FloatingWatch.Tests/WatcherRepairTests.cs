@@ -823,7 +823,10 @@ internal sealed class WatcherRepairScenario : IDisposable
             Path.Combine(Root, "watcher.json")).GetAwaiter().GetResult();
         var filter = new WatchedPathFilter(configuration.Root, configuration.Watch,
             configuration.ExcludeDirectories, configuration.StateDirectory);
-        return new SnapshotFingerprint(configuration.Root, configuration.Watch, filter).Compute();
+        SnapshotFingerprintResult result = new SnapshotFingerprint(configuration.Root, configuration.Watch, filter)
+            .Compute();
+        Assert.IsTrue(result.IsComplete, "the seeded fingerprint must be computed from a complete snapshot.");
+        return result.Fingerprint!;
     }
 
     internal SecondaryWatcherProcess StartSecondaryWatcher()

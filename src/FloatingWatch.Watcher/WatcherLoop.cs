@@ -28,6 +28,7 @@ internal sealed class WatcherLoop : IDisposable
     private readonly EpisodeStateStore _stateStore;
     private readonly EpisodeState _state;
     private readonly bool _stateFileExisted;
+    private readonly TimeSpan _incompleteSnapshotRetryDelay;
     private readonly SemaphoreSlim _signal = new(0, 1);
     private readonly object _gate = new();
     private readonly List<FileSystemWatcher> _watchers = [];
@@ -51,6 +52,7 @@ internal sealed class WatcherLoop : IDisposable
             configuration.StateDirectory);
         _snapshot = new SnapshotFingerprint(_root, configuration.Watch, _filter);
         _debouncer = new Debouncer(TimeSpan.FromMilliseconds(configuration.DebounceMilliseconds));
+        _incompleteSnapshotRetryDelay = TimeSpan.FromMilliseconds(Math.Max(1, configuration.DebounceMilliseconds));
         _journal = new JournalWriter(configuration.StateDirectory);
         _repairCoordinator = new RepairCoordinator(configuration, timeProvider);
     }
@@ -63,13 +65,14 @@ internal sealed class WatcherLoop : IDisposable
             if (!_stateFileExisted)
             {
                 // Persist the baseline before watcher.started so any edit made after startup is compared to it.
-                string baseline = _snapshot.Compute();
+                SnapshotFingerprintResult baseline = await ComputeCompleteSnapshotAsync(cancellationToken)
+                    .ConfigureAwait(false);
                 _state.Version = 1;
                 _state.Root = _root;
-                _state.LastFingerprint = baseline;
+                _state.LastFingerprint = baseline.Fingerprint;
                 _state.Episode = null;
                 SaveState();
-                _lastCheckedFingerprint = baseline;
+                _lastCheckedFingerprint = baseline.Fingerprint;
                 WriteStarted();
             }
             else
@@ -113,7 +116,7 @@ internal sealed class WatcherLoop : IDisposable
 
     private async Task ProcessStartupAsync(CancellationToken cancellationToken)
     {
-        string current = _snapshot.Compute();
+        string current = (await ComputeCompleteSnapshotAsync(cancellationToken).ConfigureAwait(false)).Fingerprint!;
         EpisodeRecord? episode = _state.Episode;
         if (episode is null)
         {
@@ -284,7 +287,7 @@ internal sealed class WatcherLoop : IDisposable
 
             if (ready)
             {
-                return _snapshot.Compute();
+                break;
             }
 
             if (wait is null)
@@ -295,6 +298,31 @@ internal sealed class WatcherLoop : IDisposable
             {
                 await Task.Delay(wait.Value, _timeProvider, cancellationToken).ConfigureAwait(false);
             }
+        }
+
+        while (true)
+        {
+            SnapshotFingerprintResult snapshot = _snapshot.Compute();
+            if (snapshot.IsComplete)
+            {
+                return snapshot.Fingerprint!;
+            }
+
+            await Task.Delay(_incompleteSnapshotRetryDelay, _timeProvider, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<SnapshotFingerprintResult> ComputeCompleteSnapshotAsync(CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            SnapshotFingerprintResult snapshot = _snapshot.Compute();
+            if (snapshot.IsComplete)
+            {
+                return snapshot;
+            }
+
+            await Task.Delay(_incompleteSnapshotRetryDelay, _timeProvider, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -364,8 +392,21 @@ internal sealed class WatcherLoop : IDisposable
             return;
         }
 
-        string currentFingerprint = _repairCoordinator.ComputeCurrentFingerprint();
-        if (!string.Equals(currentFingerprint, fingerprint, StringComparison.Ordinal))
+        SnapshotFingerprintResult currentSnapshot = _repairCoordinator.ComputeCurrentFingerprint();
+        if (!currentSnapshot.IsComplete)
+        {
+            episode.Status = EpisodeStatus.RepairExhausted;
+            episode.AttemptsUsed = 1;
+            SaveState();
+            string line = ExhaustedLine(episodeId, episode.RepairBranch ?? "unknown", failedStepKind);
+            Console.Error.WriteLine(line);
+            Console.Error.Flush();
+            WriteClosed(episodeId, "repair-exhausted", 1,
+                $"Could not compute a complete watched snapshot before the repair attempt; {line}");
+            return;
+        }
+
+        if (!string.Equals(currentSnapshot.Fingerprint, fingerprint, StringComparison.Ordinal))
         {
             WriteClosed(episodeId, "superseded", episode.AttemptsUsed,
                 "The watched snapshot changed before the repair attempt.");

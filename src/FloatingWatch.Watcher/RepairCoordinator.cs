@@ -67,7 +67,7 @@ internal sealed class RepairCoordinator
         return $"{baseName}-{Guid.NewGuid().ToString("N")[..6]}";
     }
 
-    public string ComputeCurrentFingerprint()
+    public SnapshotFingerprintResult ComputeCurrentFingerprint()
     {
         return CreateSnapshot(_configuration.Root).Compute();
     }
@@ -85,8 +85,14 @@ internal sealed class RepairCoordinator
             return Failed(branch, null, null, false, null, "repair.command is not configured");
         }
 
-        string currentFingerprint = CreateSnapshot(_configuration.Root).Compute();
-        if (!string.Equals(currentFingerprint, failedFingerprint, StringComparison.Ordinal))
+        SnapshotFingerprintResult currentSnapshot = CreateSnapshot(_configuration.Root).Compute();
+        if (!currentSnapshot.IsComplete)
+        {
+            return Failed(branch, null, null, false, null,
+                "cannot compute a complete watched snapshot before the repair attempt");
+        }
+
+        if (!string.Equals(currentSnapshot.Fingerprint, failedFingerprint, StringComparison.Ordinal))
         {
             return new RepairResult(RepairOutcome.SnapshotChanged, null, null, null, false, null, null,
                 "The watched snapshot changed before the repair attempt.");
@@ -145,8 +151,14 @@ internal sealed class RepairCoordinator
                 $"copying the watched snapshot into the worktree failed: {exception.Message}");
         }
 
-        string copiedFingerprint = CreateSnapshot(worktreePath).Compute();
-        if (!string.Equals(copiedFingerprint, failedFingerprint, StringComparison.Ordinal))
+        SnapshotFingerprintResult copiedSnapshot = CreateSnapshot(worktreePath).Compute();
+        if (!copiedSnapshot.IsComplete)
+        {
+            return Failed(branch, null, null, false, worktreePath,
+                $"cannot compute a complete watched snapshot for the repair worktree; worktree kept at {worktreePath}");
+        }
+
+        if (!string.Equals(copiedSnapshot.Fingerprint, failedFingerprint, StringComparison.Ordinal))
         {
             return Failed(branch, null, null, false, worktreePath,
                 $"the worktree snapshot fingerprint does not match the failed snapshot; worktree kept at {worktreePath}");
@@ -174,10 +186,10 @@ internal sealed class RepairCoordinator
         int? commandExitCode = commandResult.Started ? commandResult.ExitCode : null;
         bool commandTimedOut = commandResult.TimedOut;
 
-        string afterFingerprint;
+        SnapshotFingerprintResult afterSnapshot;
         try
         {
-            afterFingerprint = CreateSnapshot(worktreePath).Compute();
+            afterSnapshot = CreateSnapshot(worktreePath).Compute();
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -185,7 +197,13 @@ internal sealed class RepairCoordinator
                 $"calculating the worktree fingerprint after repair failed: {exception.Message}");
         }
 
-        if (string.Equals(afterFingerprint, failedFingerprint, StringComparison.Ordinal))
+        if (!afterSnapshot.IsComplete)
+        {
+            return Failed(branch, null, commandExitCode, commandTimedOut, worktreePath,
+                $"cannot compute a complete watched snapshot after the repair command; worktree kept at {worktreePath}");
+        }
+
+        if (string.Equals(afterSnapshot.Fingerprint, failedFingerprint, StringComparison.Ordinal))
         {
             ProcessCommandResult staged = await GitAsync(["-C", worktreePath, "add", "-A"],
                 _configuration.Root, cancellationToken).ConfigureAwait(false);

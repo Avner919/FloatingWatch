@@ -82,11 +82,16 @@ public sealed class WatcherChangeDetectionTests
         var filter = new WatchedPathFilter(root, watch, DefaultExcludes, stateDirectory);
         var fingerprint = new SnapshotFingerprint(root, watch, filter);
 
-        string initial = fingerprint.Compute();
-        Assert.AreEqual(initial, fingerprint.Compute(), "the same content must produce the same fingerprint.");
+        SnapshotFingerprintResult initialResult = fingerprint.Compute();
+        Assert.IsTrue(initialResult.IsComplete);
+        string initial = initialResult.Fingerprint!;
+        SnapshotFingerprintResult same = fingerprint.Compute();
+        Assert.IsTrue(same.IsComplete);
+        Assert.AreEqual(initial, same.Fingerprint, "the same content must produce the same fingerprint.");
 
         tree.Write("src/Sample.cs", "class Sample { int Value = 0; }");
-        Assert.AreEqual(initial, fingerprint.Compute(), "rewriting the same bytes must not change the fingerprint.");
+        Assert.AreEqual(initial, fingerprint.Compute().Fingerprint,
+            "rewriting the same bytes must not change the fingerprint.");
 
         tree.Write("src/bin/Debug/output.dll", "noise");
         tree.Write("src/obj/output.tmp", "noise");
@@ -94,20 +99,26 @@ public sealed class WatcherChangeDetectionTests
         tree.Write("src/journal.jsonl", "{}");
         tree.Write("src/state.json", "{}");
         tree.Write("tests/SampleTests.cs", "class SampleTests {}");
-        Assert.AreEqual(initial, fingerprint.Compute(), "excluded files must not change the fingerprint.");
+        Assert.AreEqual(initial, fingerprint.Compute().Fingerprint,
+            "excluded files must not change the fingerprint.");
 
         tree.Write("src/Sample.cs", "class Sample { int Value = 1; }");
-        string changed = fingerprint.Compute();
+        SnapshotFingerprintResult changedResult = fingerprint.Compute();
+        Assert.IsTrue(changedResult.IsComplete);
+        string changed = changedResult.Fingerprint!;
         Assert.AreNotEqual(initial, changed, "changed watched content must change the fingerprint.");
-        Assert.AreEqual(changed, fingerprint.Compute(), "the new content must hash deterministically.");
+        Assert.AreEqual(changed, fingerprint.Compute().Fingerprint, "the new content must hash deterministically.");
 
         File.Delete(test);
-        string afterDelete = fingerprint.Compute();
+        SnapshotFingerprintResult deleteResult = fingerprint.Compute();
+        Assert.IsTrue(deleteResult.IsComplete);
+        string afterDelete = deleteResult.Fingerprint!;
         Assert.AreNotEqual(changed, afterDelete, "deleting a watched file must change the fingerprint.");
 
         tree.Write("src/obj/another.tmp", "noise");
         tree.Write("notes.txt", "not watched");
-        Assert.AreEqual(afterDelete, fingerprint.Compute(), "noise writes must not change the fingerprint.");
+        Assert.AreEqual(afterDelete, fingerprint.Compute().Fingerprint,
+            "noise writes must not change the fingerprint.");
     }
 
     [TestMethod]
@@ -121,23 +132,32 @@ public sealed class WatcherChangeDetectionTests
         Directory.CreateDirectory(stateDirectory);
         var filter = new WatchedPathFilter(root, watch, DefaultExcludes, stateDirectory);
         var fingerprint = new SnapshotFingerprint(root, watch, filter);
-        string initial = fingerprint.Compute();
+        SnapshotFingerprintResult initialResult = fingerprint.Compute();
+        Assert.IsTrue(initialResult.IsComplete, "the baseline snapshot must be complete.");
+        string initial = initialResult.Fingerprint!;
         byte[] content = File.ReadAllBytes(sample);
 
         using (var held = new FileStream(sample, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {
-            Assert.AreEqual(initial, fingerprint.Compute(),
-                "an unreadable watched file must not change the fingerprint.");
+            SnapshotFingerprintResult unreadable = fingerprint.Compute();
+            Assert.IsFalse(unreadable.IsComplete, "a sharing violation must mark the snapshot incomplete.");
+            Assert.IsNull(unreadable.Fingerprint, "an incomplete snapshot must not expose a fingerprint.");
             held.Write(content, 0, content.Length);
             held.Flush();
-            Assert.AreEqual(initial, fingerprint.Compute(),
-                "a partially readable watched file must not change the fingerprint.");
+            SnapshotFingerprintResult stillUnreadable = fingerprint.Compute();
+            Assert.IsFalse(stillUnreadable.IsComplete,
+                "a partially readable watched file must not produce a fingerprint.");
+            Assert.IsNull(stillUnreadable.Fingerprint);
         }
 
-        Assert.AreEqual(initial, fingerprint.Compute(),
+        SnapshotFingerprintResult restored = fingerprint.Compute();
+        Assert.IsTrue(restored.IsComplete);
+        Assert.AreEqual(initial, restored.Fingerprint,
             "after the file is released the same content must compare equal.");
         tree.Write("src/Sample.cs", "class Sample { int Value = 1; }");
-        Assert.AreNotEqual(initial, fingerprint.Compute(),
+        SnapshotFingerprintResult changed = fingerprint.Compute();
+        Assert.IsTrue(changed.IsComplete);
+        Assert.AreNotEqual(initial, changed.Fingerprint,
             "a real content change after recovery must change the fingerprint.");
     }
 
