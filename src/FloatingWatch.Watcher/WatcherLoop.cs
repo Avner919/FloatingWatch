@@ -31,9 +31,12 @@ internal sealed class WatcherLoop : IDisposable
     private readonly TimeSpan _incompleteSnapshotRetryDelay;
     private readonly SemaphoreSlim _signal = new(0, 1);
     private readonly object _gate = new();
-    private readonly List<FileSystemWatcher> _watchers = [];
+    private readonly object _subscriptionGate = new();
+    private readonly HashSet<string> _watchedDirectories = new(StringComparer.OrdinalIgnoreCase);
+    private List<FileSystemWatcher> _watchers = [];
+    private int _resubscribeScheduled;
     private string? _lastCheckedFingerprint;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public WatcherLoop(WatcherConfiguration configuration, TimeProvider timeProvider, EpisodeStateStore stateStore,
         EpisodeState initialState, bool stateFileExisted)
@@ -182,36 +185,47 @@ internal sealed class WatcherLoop : IDisposable
 
     private void Subscribe()
     {
-        var subscribed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        List<FileSystemWatcher> previous;
+        lock (_subscriptionGate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            previous = ReplaceSubscriptionsCore();
+        }
+
+        DisposeWatchers(previous);
+    }
+
+    private List<FileSystemWatcher> ReplaceSubscriptionsCore()
+    {
+        List<FileSystemWatcher> previous = _watchers;
+        _watchers = [];
+        _watchedDirectories.Clear();
+        var directories = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         foreach (string target in _configuration.Watch)
         {
-            string directory;
-            bool includeSubdirectories;
-            if (Directory.Exists(target))
+            (string directory, bool includeSubdirectories) = ResolveSubscription(target);
+            if (directories.TryGetValue(directory, out bool existing))
             {
-                directory = target;
-                includeSubdirectories = true;
+                if (includeSubdirectories && !existing)
+                {
+                    directories[directory] = true;
+                }
             }
             else
             {
-                directory = Path.GetDirectoryName(target) ?? _root;
-                includeSubdirectories = false;
+                directories[directory] = includeSubdirectories;
             }
+        }
 
-            if (!Directory.Exists(directory))
+        foreach (KeyValuePair<string, bool> pair in directories)
+        {
+            var watcher = new FileSystemWatcher(pair.Key)
             {
-                continue;
-            }
-
-            string key = directory + "|" + includeSubdirectories.ToString(CultureInfo.InvariantCulture);
-            if (!subscribed.Add(key))
-            {
-                continue;
-            }
-
-            var watcher = new FileSystemWatcher(directory)
-            {
-                IncludeSubdirectories = includeSubdirectories,
+                IncludeSubdirectories = pair.Value,
                 NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size |
                                NotifyFilters.CreationTime
             };
@@ -219,9 +233,61 @@ internal sealed class WatcherLoop : IDisposable
             watcher.Created += OnPathChanged;
             watcher.Deleted += OnPathChanged;
             watcher.Renamed += OnPathRenamed;
+            watcher.Error += OnWatcherError;
             watcher.EnableRaisingEvents = true;
             _watchers.Add(watcher);
+            _watchedDirectories.Add(pair.Key);
         }
+
+        return previous;
+    }
+
+    private (string Directory, bool IncludeSubdirectories) ResolveSubscription(string target)
+    {
+        if (Directory.Exists(target))
+        {
+            return (Path.GetFullPath(target), true);
+        }
+
+        if (File.Exists(target))
+        {
+            string? parent = Path.GetDirectoryName(Path.GetFullPath(target));
+            if (parent is not null && Directory.Exists(parent))
+            {
+                return (parent, false);
+            }
+        }
+
+        return (FindNearestExistingDirectory(_root, target), true);
+    }
+
+    internal static string FindNearestExistingDirectory(string root, string target)
+    {
+        string fullRoot = Path.GetFullPath(root);
+        string fullTarget = Path.GetFullPath(target);
+        string? candidate = Directory.Exists(fullTarget) ? fullTarget : Path.GetDirectoryName(fullTarget);
+        while (!string.IsNullOrEmpty(candidate))
+        {
+            if (Directory.Exists(candidate))
+            {
+                return candidate;
+            }
+
+            if (string.Equals(candidate, fullRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                break;
+            }
+
+            string? parent = Path.GetDirectoryName(candidate);
+            if (string.IsNullOrEmpty(parent) || string.Equals(parent, candidate, StringComparison.OrdinalIgnoreCase))
+            {
+                break;
+            }
+
+            candidate = parent;
+        }
+
+        return fullRoot;
     }
 
     private void OnPathChanged(object sender, FileSystemEventArgs eventArgs)
@@ -235,8 +301,18 @@ internal sealed class WatcherLoop : IDisposable
         RecordEvent(eventArgs.FullPath);
     }
 
+    private void OnWatcherError(object sender, ErrorEventArgs eventArgs)
+    {
+        RequestResubscribe();
+    }
+
     private void RecordEvent(string path)
     {
+        if (IsSubscribedDirectoryOrAncestor(path))
+        {
+            RequestResubscribe();
+        }
+
         try
         {
             if (!_filter.IsWatched(path))
@@ -250,6 +326,73 @@ internal sealed class WatcherLoop : IDisposable
         }
 
         TriggerPendingSnapshot();
+    }
+
+    private bool IsSubscribedDirectoryOrAncestor(string path)
+    {
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(path);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+
+        string prefix = fullPath.EndsWith(Path.DirectorySeparatorChar) ||
+                        fullPath.EndsWith(Path.AltDirectorySeparatorChar)
+            ? fullPath
+            : fullPath + Path.DirectorySeparatorChar;
+        lock (_subscriptionGate)
+        {
+            foreach (string directory in _watchedDirectories)
+            {
+                if (string.Equals(directory, fullPath, StringComparison.OrdinalIgnoreCase) ||
+                    directory.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private void RequestResubscribe()
+    {
+        if (_disposed || Interlocked.Exchange(ref _resubscribeScheduled, 1) != 0)
+        {
+            return;
+        }
+
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try
+            {
+                List<FileSystemWatcher> previous;
+                lock (_subscriptionGate)
+                {
+                    if (_disposed)
+                    {
+                        return;
+                    }
+
+                    previous = ReplaceSubscriptionsCore();
+                }
+
+                DisposeWatchers(previous);
+                TriggerPendingSnapshot();
+            }
+            catch (Exception)
+            {
+                // A failed rebuild must not crash the watcher; a later event can request it again.
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _resubscribeScheduled, 0);
+            }
+        });
     }
 
     private void TriggerPendingSnapshot()
@@ -266,6 +409,10 @@ internal sealed class WatcherLoop : IDisposable
         catch (SemaphoreFullException)
         {
             // A pending wake-up already exists; the debounce window carries the new timestamp.
+        }
+        catch (ObjectDisposedException)
+        {
+            // The loop is shutting down.
         }
     }
 
@@ -712,17 +859,29 @@ internal sealed class WatcherLoop : IDisposable
 
     private void Unsubscribe()
     {
-        foreach (FileSystemWatcher watcher in _watchers)
+        List<FileSystemWatcher> previous;
+        lock (_subscriptionGate)
+        {
+            previous = _watchers;
+            _watchers = [];
+            _watchedDirectories.Clear();
+        }
+
+        DisposeWatchers(previous);
+    }
+
+    private void DisposeWatchers(List<FileSystemWatcher> watchers)
+    {
+        foreach (FileSystemWatcher watcher in watchers)
         {
             watcher.EnableRaisingEvents = false;
             watcher.Changed -= OnPathChanged;
             watcher.Created -= OnPathChanged;
             watcher.Deleted -= OnPathChanged;
             watcher.Renamed -= OnPathRenamed;
+            watcher.Error -= OnWatcherError;
             watcher.Dispose();
         }
-
-        _watchers.Clear();
     }
 
     public void Dispose()
@@ -732,7 +891,16 @@ internal sealed class WatcherLoop : IDisposable
             return;
         }
 
-        _disposed = true;
+        lock (_subscriptionGate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+        }
+
         Unsubscribe();
         _signal.Dispose();
         _journal.Dispose();
