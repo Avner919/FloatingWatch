@@ -1,0 +1,187 @@
+{
+  "phase": "05-vosstanovlenie-razmera-i-sravnenie-zapuskov",
+  "plan": "05-03",
+  "probedAt": "2026-12-22T14:47:18Z",
+  "status": "blocked",
+  "baselineSha": "7561498e4134009d13859b0580a8a2e5a143af20",
+  "tag": "bench-05-base",
+  "runtime": {
+    "name": "DeepSeek Harness desktop with bundled CLI (dsh)",
+    "version": "0.3.0-rc.4",
+    "source": "C:\\Users\\User\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd; process executable DeepSeek Harness.exe; Node.js v26.13.1 for reading session logs"
+  },
+  "usageSource": {
+    "kind": "DSH session log (zstd-compressed JSONL, session format v4)",
+    "pathPattern": "C:\\Users\\User\\.dsh\\sessions\\<project-slug>\\<session-id>\\session.v4.jsonl.zstd",
+    "reader": "Node.js v26.13.1 zlib.zstdDecompressSync; split decompressed UTF-8 by newline and JSON.parse each line",
+    "sessionHeaderFields": ["type", "version", "id", "createdAt", "cwd", "parentSession", "isSeeded", "origin", "delegationDepth", "agentPreset"],
+    "usageEvent": "assistant/message",
+    "usageFields": ["data.usage.inputTokens", "data.usage.outputTokens", "data.usage.cacheReadTokens", "data.usage.cacheWriteTokens", "data.usage.totalTokens"],
+    "identityAndTimeFields": ["seq", "time", "data.turn", "data.step", "data.message.id"],
+    "modelFields": ["data.message.source.provider", "data.message.source.model"],
+    "factsVerified": [
+      "data.usage appears only on assistant/message events in the observed completed and active sessions",
+      "top-level id is the session id on every record; seq is unique per event; data.message.id is unique per usage record",
+      "time is Unix epoch milliseconds; data.turn/data.step identify the turn and step",
+      "totalTokens equals inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens on every sampled usage record (451 parent + 123 child records at the dedup snapshot; arithmeticBad=0)",
+      "no separate reasoning-token field is present",
+      "a subagent session has parentSession pointing to its parent; parent assistant/message usage records had zero overlap with child message ids; parent references child session in subagent/catalog, agent/inbox/spliced, user/message and tool/result but those events carry no usage"
+    ],
+    "completedSessionSamples": [
+      {"sessionId": "421d1de2-f99d-4b01-ab0f-3b032904f215", "usageRecords": 41, "uniqueMessageIds": 41, "model": "deepseek-account/deepseek-flash"},
+      {"sessionId": "48127722-a422-456a-a010-06c4f060bb89", "usageRecords": 86, "uniqueMessageIds": 86, "model": "deepseek-account/deepseek-flash"}
+    ]
+  },
+  "langwatch": {
+    "available": false,
+    "result": "Get-Command langwatch: not found. 'langwatch ingest context' fails as an unrecognized command; not used as a token source."
+  },
+  "roles": [
+    {
+      "role": "orchestrator",
+      "status": "missing-probe",
+      "model": null,
+      "plannedModel": "deepseek-account/deepseek-flash",
+      "sessionId": null,
+      "usageRecordIds": [],
+      "inputTokens": null,
+      "outputTokens": null,
+      "totalTokens": null,
+      "sourceRef": null,
+      "note": "No controlled preflight probe was run. Active parent session logs were read only to verify schema/dedup/boundary mechanics; their usage is not a preflight result."
+    },
+    {
+      "role": "solo",
+      "status": "missing-probe",
+      "model": null,
+      "plannedModel": "deepseek-account/deepseek-flash",
+      "sessionId": null,
+      "usageRecordIds": [],
+      "inputTokens": null,
+      "outputTokens": null,
+      "totalTokens": null,
+      "sourceRef": "C:\\Users\\User\\AppData\\Local\\Temp\\fw05-benchmark\\preflight\\probe-solo2\\stdout.jsonl",
+      "note": "Bundled dsh headless attempt with deepseek-account patch failed before model output: ACCOUNT_SIGN_IN_REQUIRED; fresh session session-4dbae2c3-4ed8-4680-8df9-f5976d76f086 has 0 usage records. Default dsh headless attempt session-5f0b5989-fee2-4eca-b73c-df0a985c95d2 failed with MISSING_CREDENTIAL and also has 0 usage records."
+    },
+    {
+      "role": "logic",
+      "status": "missing-probe",
+      "model": null,
+      "plannedModel": "deepseek-account/deepseek-flash",
+      "sessionId": null,
+      "usageRecordIds": [],
+      "inputTokens": null,
+      "outputTokens": null,
+      "totalTokens": null,
+      "sourceRef": null,
+      "note": "No fresh role session could be started: subagent spawning is unavailable at the execution session's delegation depth and headless DSH cannot authenticate a model call."
+    },
+    {
+      "role": "wpf",
+      "status": "missing-probe",
+      "model": null,
+      "plannedModel": "deepseek-account/deepseek-flash",
+      "sessionId": null,
+      "usageRecordIds": [],
+      "inputTokens": null,
+      "outputTokens": null,
+      "totalTokens": null,
+      "sourceRef": null,
+      "note": "No fresh role session could be started: subagent spawning is unavailable at the execution session's delegation depth and headless DSH cannot authenticate a model call."
+    },
+    {
+      "role": "tests",
+      "status": "missing-probe",
+      "model": null,
+      "plannedModel": "deepseek-account/deepseek-flash",
+      "sessionId": null,
+      "usageRecordIds": [],
+      "inputTokens": null,
+      "outputTokens": null,
+      "totalTokens": null,
+      "sourceRef": null,
+      "note": "No fresh role session could be started: subagent spawning is unavailable at the execution session's delegation depth and headless DSH cannot authenticate a model call."
+    },
+    {
+      "role": "reviewer",
+      "status": "missing-probe",
+      "model": null,
+      "plannedModel": "deepseek-account/deepseek-flash",
+      "sessionId": null,
+      "usageRecordIds": [],
+      "inputTokens": null,
+      "outputTokens": null,
+      "totalTokens": null,
+      "sourceRef": null,
+      "note": "No fresh role session could be started: subagent spawning is unavailable at the execution session's delegation depth and headless DSH cannot authenticate a model call."
+    },
+    {
+      "role": "background-repair",
+      "status": "missing-probe",
+      "model": null,
+      "plannedModel": "deepseek-account/deepseek-flash",
+      "sessionId": null,
+      "usageRecordIds": [],
+      "inputTokens": null,
+      "outputTokens": null,
+      "totalTokens": null,
+      "sourceRef": "C:\\Users\\User\\.dsh\\sessions\\--C-Users-User-AppData-Local-Temp-fw05-benchmark-preflight-repair-repo-artifacts-watcher-repair-2a5093a5f870--\\session-940d1b88-2f65-4e9b-8470-ed529d763fcd\\session.v4.jsonl.zstd",
+      "note": "Watcher wrapper did start a fresh headless session session-940d1b88-2f65-4e9b-8470-ed529d763fcd, but it failed with ACCOUNT_SIGN_IN_REQUIRED before any model output and has 0 usage records. See watcherRepairProbe."
+    }
+  ],
+  "dedupRule": {
+    "key": "(sessionId, data.message.id); equivalently (sessionId, seq) for assistant/message usage events",
+    "rule": "Count each assistant/message usage event exactly once under its session id and unique message id (seq is also unique per session). data.usage occurs only on assistant/message; do not add a separate session aggregate and do not count a parent aggregate together with child-session usage. Parent and child sessions are disjoint usage record sets.",
+    "rawEvidence": "C:\\Users\\User\\AppData\\Local\\Temp\\fw05-benchmark\\preflight\\dedup-evidence.json"
+  },
+  "reconciliation": {
+    "method": "Unique-record sum was compared against per-record arithmetic and parent/child overlap: active parent session had 451 usage records and active subagent session had 123 usage records at the snapshot, all seq/message ids unique, message-id overlap 0, combined unique 574, and all sampled records satisfy totalTokens = inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens. Sessions 421d1de2-f99d-4b01-ab0f-3b032904f215 (41 records) and 48127722-a422-456a-a010-06c4f060bb89 (86 records) were also checked statically. No independent runtime aggregate counter was available: no successful headless model call produced usage and the session/projcache storage has no aggregate usage field.",
+    "passed": false,
+    "independentCounterAvailable": false
+  },
+  "boundaryAttribution": {
+    "method": "Observed active executor session session-5fb10df4-fa34-42a6-b53a-f2c71b725343: grouping assistant/message usage by data.turn gives the same records and totals as filtering by time between turn/start and turn/end for turns 1 and 2 (turn 1: 49 records, 7,848,067 totalTokens; turn 2: 37 records, 10,418,821 totalTokens; snapshot rawEvidence boundary-observation.json). Every usage entry carries turn/step/seq/time. A controlled two-segment orchestrator preflight (one session through two sequential probe segments) was NOT performed because no new orchestrator probe session could be started.",
+    "passed": false,
+    "rawEvidence": "C:\\Users\\User\\AppData\\Local\\Temp\\fw05-benchmark\\preflight\\boundary-observation.json"
+  },
+  "watcherRepairProbe": {
+    "performed": true,
+    "wrapper": "C:\\Users\\User\\AppData\\Local\\Temp\\fw05-benchmark\\bin\\repair-wrapper.cmd",
+    "wrapperSha256": "7dd6f84c84ef584ebfb846e0ee08ff5b73e9e66f3903a12b0e0038f12b8e7522",
+    "sessionId": "session-940d1b88-2f65-4e9b-8470-ed529d763fcd",
+    "tokensCaptured": false,
+    "passed": false,
+    "watcher": "C:\\Users\\User\\AppData\\Local\\Temp\\fw05-benchmark\\baseline\\clean-05-base\\artifacts\\watcher\\host\\FloatingWatch.Watcher.exe",
+    "repository": "C:\\Users\\User\\AppData\\Local\\Temp\\fw05-benchmark\\preflight\\repair-repo",
+    "episodeId": "2a5093a5f870",
+    "repairOutcome": "no-change",
+    "repairExitCode": 1,
+    "episodeClosed": "repair-exhausted attemptsUsed=1",
+    "freshHeadlessSessionStarted": true,
+    "sessionUsageRecordCount": 0,
+    "error": "ACCOUNT_SIGN_IN_REQUIRED: Sign in to DeepSeek to use the account provider. The request destination must allow account authentication.",
+    "journalPath": "C:\\Users\\User\\AppData\\Local\\Temp\\fw05-benchmark\\preflight\\repair-repo\\artifacts\\watcher\\journal.jsonl",
+    "sourceRef": "C:\\Users\\User\\AppData\\Local\\Temp\\fw05-benchmark\\preflight\\repair-probe-dsh.jsonl"
+  },
+  "missingRoles": [
+    "orchestrator",
+    "solo",
+    "logic",
+    "wpf",
+    "tests",
+    "reviewer",
+    "background-repair",
+    "dedup-independent-runtime-counter",
+    "orchestrator-boundary-two-segment-proof",
+    "headless-model-credentials"
+  ],
+  "notes": [
+    "status=blocked: no benchmark assignment was issued and no 05-04/05-05 measurement was started.",
+    "The execution session is a subagent at delegationDepth=1 with delegation remaining levels=0; the subagent tool cannot be used to spawn fresh solo/Logic/WPF/Tests/reviewer probe sessions.",
+    "The bundled dsh CLI at C:\\Users\\User\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd runs (dsh --version 0.3.0-rc.4; headless profile available). Default headless provider route deepseek-official failed with MISSING_CREDENTIAL; patching agent-default-model to deepseek-account/deepseek-flash failed with ACCOUNT_SIGN_IN_REQUIRED. Both attempts created fresh session logs with 0 assistant/message usage records, so no token values can be reported.",
+    "The headless probe sessions were run in one-time temp directories with a minimal no-tools prompt; their path is recorded in the role sourceRef values.",
+    "Watcher repair probe used the published base watcher, a tiny temp git repo with passing restore/build and failing test stubs, and the same non-empty protocol wrapper (sha256 7dd6f84c84ef584ebfb846e0ee08ff5b73e9e66f3903a12b0e0038f12b8e7522). The wrapper ran, a fresh headless DSH session started, but the model call failed with ACCOUNT_SIGN_IN_REQUIRED and produced zero usage records. The watcher recorded repair.finished outcome=no-change, exitCode=1 and episode.closed outcome=repair-exhausted attemptsUsed=1; it was then stopped.",
+    "Usage source schema, arithmetic, parent/child dedup and turn/time boundary mechanics were verified on actual DSH session logs, but these observations do not replace the missing seven-role probe sessions and are marked passed=false.",
+    "All preflight artifacts are outside the repository under C:\\Users\\User\\AppData\\Local\\Temp\\fw05-benchmark\\preflight; the baseline clean archive remains at C:\\Users\\User\\AppData\\Local\\Temp\\fw05-benchmark\\baseline\\clean-05-base."
+  ]
+}
