@@ -31,7 +31,7 @@ artifacts\watcher\host\FloatingWatch.Watcher.exe watch --config watcher.json
 | `2` | ошибка использования, конфигурации, SDK, состояния (`state.json`), занятого lock или запуск шага с недостающим исполняемым файлом |
 | `1` | неожиданная ошибка |
 
-Сообщения об ошибках до запуска наблюдения печатаются в stderr: `CONFIGURATION ERROR: <текст>`, `STATE ERROR: <текст>`, `WATCHER ALREADY RUNNING`. При ошибке конфигурации/состояния журнал и шаги не создаются, попытка исправления не расходуется.
+Сообщения об ошибках до запуска наблюдения печатаются в stderr: `CONFIGURATION ERROR: <текст>`, `STATE ERROR: <текст>`, `WATCHER ALREADY RUNNING`. При ошибке конфигурации/состояния журнал и шаги не создаются, попытка исправления не расходуется. Состояние читается только после захвата эксклюзивного `watcher.lock`; при ошибке состояния lock-файл может уже существовать, но освобождается при выходе.
 
 ## Выбор SDK
 
@@ -94,6 +94,8 @@ JSON строгий: неизвестное поле на любом уровн�
 
 Пустой `repair.command` (или `null`) означает режим только проверки: при провале эпизод закрывается как `verification-failed` с `attemptsUsed=0`. Явные `verification.steps` используются по порядку как есть. По умолчанию `excludeDirectories` и `stateDirectory` дополнительно исключаются из наблюдения безусловно (как и `journal.jsonl`, `state.json`, `watcher.lock`, reparse points не обходятся).
 
+Если путь из `watch` отсутствует при старте (файл или каталог), watcher не отклоняет конфигурацию: он подписывается рекурсивно на ближайший существующий каталог-предок внутри `root`. После создания цели и файла внутри неё событие доставляется и проходит `WatchedPathFilter`, поэтому проверка запускается без ручной переподписки. При исчезновении подписанного каталога или ошибке `FileSystemWatcher` (переполнение буфера) подписки пересобираются от ближайших существующих предков без дублирования путей; уже существующие цели остаются под наблюдением.
+
 ## Классификация проверки
 
 Шаги запускаются последовательно в одном цикле с `UseShellExecute=false`, `ArgumentList` (без shell), перенаправленными stdout/stderr, рабочим каталогом `root` (или worktree при повторной проверке) и таймаутом шага. Первый провал останавливает последовательность; последующие шаги не запускаются. По таймауту завершается всё дерево процессов (`Kill(entireProcessTree: true)`).
@@ -103,7 +105,7 @@ JSON строгий: неизвестное поле на любом уровн�
 - В `verification.completed` пишутся `check` (`initial` или `after-repair`), `passed`, `failedStep` (имя шага или `null`), `failureKind` (`exit-code`, `timeout`, `no-tests`, `missing-summary` или `null` при успехе) и `steps`. Причины: `no-tests` — код 0 и `total: 0`; `missing-summary` — нет заголовка или хотя бы одного из четырёх счётчиков; `exit-code` — ненулевой код или заголовок `Failed!`; `timeout` — истёк таймаут.
 - Ноль обнаруженных тестов, отсутствие разбираемого итога, падение теста, падение сборки и таймаут — это провал проверки. При настроенном `repair.command` любой такой провал ведёт в ту же единственную попытку исправления; без команды эпизод закрывается как `verification-failed`.
 - Если шаг не удалось запустить (исполняемый файл не найден или отказ доступа), watcher пишет событие `configuration.error`, печатает `CONFIGURATION ERROR: <текст>` в stderr и завершается кодом 2. Попытка исправления не расходуется.
-- Вывод ограничен: в памяти на шаг держится не более 64 KiB (хвосты stdout/stderr), в журнал пишется не более 8 KiB символов на `outputTail`/`stdoutTail`/`stderrTail` шага, отчёт для команды исправления — не более 64 KiB.
+- Вывод ограничен в байтах UTF-8. stdout и stderr читаются одновременно после `Process.Start()` асинхронно, фиксированными буферами по 8 KiB, в байтовые кольцевые хвосты: не более 28672 байт на поток (примерно 56 KiB на шаг по двум потокам), без построчной буферизации — строка в несколько мегабайт без перевода строки не хранится целиком. После выхода процесса, таймаута или отмены чтение обоих потоков ограниченно дожидается (не более 2 с), а по таймауту по-прежнему завершается всё дерево процессов. В журнал пишется не более 8192 байт UTF-8 на `outputTail`/`stdoutTail`/`stderrTail` шага (усечение с конца по границе UTF-8-символа; начальные байты продолжения многобайтового символа отбрасываются, декодирование с заменой ошибок); текст после усечения остаётся корректным UTF-8. Отчёт для команды исправления — не более 65536 байт UTF-8 без BOM (заголовок и маркер усечения сохраняются, когда они помещаются).
 
 Фактический формат полного прогона SDK 11.0.100 (заголовок и счётчики — на разных строках):
 
@@ -123,7 +125,7 @@ Test run summary: Passed!
 1. Watcher пересчитывает отпечаток наблюдаемого снимка. Если он уже изменился, попытка не расходуется: старый эпизод закрывается `superseded`, новый отпечаток откроет новый эпизод.
 2. База — `git rev-parse HEAD` наблюдаемого дерева. Ветка: `fix/auto-<UTC yyyyMMdd-HHmmss>-<episodeId>` (проверяется `git check-ref-format --branch`, при коллизии добавляется суффикс). Отдельный worktree: `<stateDirectory>/repair/<episodeId>` создаётся `git worktree add --no-track -b <branch> <worktree> <baseSha>`.
 3. В worktree копируется текущее содержимое наблюдаемых путей из основного дерева (включая неотслеживаемые файлы; исключённые каталоги и `stateDirectory` не копируются), отсутствующие наблюдаемые файлы удаляются. Отпечаток worktree должен совпасть со сбойным снимком.
-4. В `<stateDirectory>/reports/<episodeId>.txt` пишется отчёт о сбое (id, отпечаток, `failedStep`, коды и `timedOut` шагов, ограниченные хвосты stdout/stderr; не более 64 KiB).
+4. В `<stateDirectory>/reports/<episodeId>.txt` пишется отчёт о сбое (id, отпечаток, `failedStep`, коды и `timedOut` шагов, ограниченные хвосты stdout/stderr; не более 65536 байт UTF-8 без BOM).
 5. Команда запускается без shell через `ArgumentList`, рабочий каталог — **worktree** (не основной корень), таймаут — `repair.timeoutSeconds`; по таймауту завершается дерево процессов. Наследуемое окружение дополняется четырьмя переменными:
    - `FLOATINGWATCH_ROOT` — полный путь worktree;
    - `FLOATINGWATCH_EPISODE_ID` — id эпизода;
@@ -150,7 +152,7 @@ Test run summary: Passed!
 | `repair.finished` | `at`, `episodeId`, `outcome` (`committed`/`no-change`/`failed`), `branch`, `commit`, `exitCode`, `timedOut`, `message` |
 | `episode.closed` | `at`, `episodeId`, `outcome` (`succeeded`/`verification-failed`/`repair-exhausted`/`superseded`), `attemptsUsed`, `message` |
 
-Каждый элемент `steps` в `verification.completed`: `kind`, `started`, `exitCode`, `timedOut`, `durationMs`, `outputTail`, `stdoutTail`, `stderrTail` (хвосты ограничены). `episodeId` — 12 шестнадцатеричных символов. `repair.started` пишется после сохранения состояния `repairing` и до запуска команды. Для успеха в stdout печатается `VERIFICATION PASSED episode=<id>`; при провале без исправления в stderr — `VERIFICATION FAILED episode=<id> step=<kind>`; при исчерпании попытки — `REPAIR EXHAUSTED episode=<id> branch=<branch> step=<kind>`.
+Каждый элемент `steps` в `verification.completed`: `kind`, `started`, `exitCode`, `timedOut`, `durationMs`, `outputTail`, `stdoutTail`, `stderrTail` (хвосты ограничены: каждое из этих полей — не более 8192 байт UTF-8). `episodeId` — 12 шестнадцатеричных символов. `repair.started` пишется после сохранения состояния `repairing` и до запуска команды. Для успеха в stdout печатается `VERIFICATION PASSED episode=<id>`; при провале без исправления в stderr — `VERIFICATION FAILED episode=<id> step=<kind>`; при исчерпании попытки — `REPAIR EXHAUSTED episode=<id> branch=<branch> step=<kind>`.
 
 Как читать хвост журнала:
 
@@ -186,7 +188,7 @@ Get-Content artifacts/watcher/journal.jsonl | ForEach-Object { $_ | ConvertFrom-
 
 Запись атомарная: уникальный временный файл `.state-<guid>.tmp` рядом с целевым, UTF-8 без BOM, `Flush(flushToDisk: true)`, закрытие, затем `File.Move(temp, state.json, overwrite: true)`; при любой ошибке временный файл удаляется, прежнее содержимое сохраняется. Состояние сохраняется до побочного действия: `verifying` с `attemptsUsed=0` — до `episode.opened` и проверки; `repairing` с `attemptsUsed=1` и `repairBranch` — до `repair.started` и команды; `succeeded`/`verification-failed`/`repair-exhausted` — до `episode.closed`.
 
-`<stateDirectory>/watcher.lock` открывается с `FileMode.OpenOrCreate`, `FileAccess.ReadWrite`, `FileShare.None` и удерживается на время жизни процесса. Второй watcher на тот же `stateDirectory` печатает `WATCHER ALREADY RUNNING`, завершается кодом 2 и не меняет `state.json` и `journal.jsonl`; первый продолжает работу. После штатного или аварийного завершения первого процесса ОС освобождает handle, и следующий запуск возможен (сам файл lock может оставаться на диске).
+Порядок запуска: каталог состояния создаётся (`Directory.CreateDirectory`), затем захватывается `<stateDirectory>/watcher.lock` с `FileMode.OpenOrCreate`, `FileAccess.ReadWrite`, `FileShare.None`, и только владелец блокировки читает `Exists`/`Load` из `state.json` и создаёт цикл. Блокировка удерживается до конца работы процесса. Второй watcher на тот же `stateDirectory` печатает `WATCHER ALREADY RUNNING`, завершается кодом 2 и не меняет `state.json` и `journal.jsonl`; первый продолжает работу. При повреждённом `state.json` lock-файл может уже существовать (он создан до чтения состояния), но после выхода с кодом 2 освобождается, и следующий захват/запуск проходит. После штатного или аварийного завершения первого процесса ОС освобождает handle, и следующий запуск возможен (сам файл lock может оставаться на диске).
 
 Восстановление при старте:
 
@@ -195,6 +197,7 @@ Get-Content artifacts/watcher/journal.jsonl | ForEach-Object { $_ | ConvertFrom-
 - отпечаток совпал и статус терминальный (`succeeded`, `repair-exhausted`, `verification-failed`) — ничего не запускается, повторных `episode.closed` и строк об ошибке нет;
 - `verifying` — проверка текущего снимка возобновляется без расхода попытки; её провал затем может использовать обычную одну попытку, если `repair.command` задан;
 - `repairing` — команда и git-координатор повторно не вызываются; статус сохраняется как `repair-exhausted` с `attemptsUsed=1` и прежними `repairBranch`/`repairCommit`, в журнал пишется одно `episode.closed` с `outcome=repair-exhausted` и сообщением о прерванной попытке, в stderr — одна строка `REPAIR EXHAUSTED`.
+- если при вычислении снимка наблюдаемый файл или каталог временно нельзя прочитать (`IOException`, `UnauthorizedAccessException`, `NotSupportedException`), снимок считается неполным: отпечаток не вычисляется, `state.json` не перезаписывается, `lastFingerprint` не меняется, эпизод не открывается и шаги не запускаются. Watcher повторяет попытку с интервалом не реже окна debounce (с отменой по SIGINT/токену); при старте без `state.json` baseline и `watcher.started` пишутся только после первого полного снимка. После восстановления доступа полный снимок сравнивается с последним известным: те же байты не дают эпизода, изменение содержимого открывает ровно один новый эпизод. Хэш каждого файла считается отдельным `IncrementalHash` и попадает в общий отпечаток только после полного успешного чтения; неполный снимок в `RepairCoordinator` даёт `Failed` с сообщением, команда и коммит не выполняются (до попытки эпизод становится `repair-exhausted` с `attemptsUsed=1`).
 
 ## Фактические результаты этапа 04
 
@@ -224,3 +227,15 @@ Get-Content artifacts/watcher/journal.jsonl | ForEach-Object { $_ | ConvertFrom-
 ```
 
 Человеческая проверка из плана (прочитать этот документ, пример журнала и временный репозиторий, принять решение о ревью ветки исправления) не выполнялась — она остаётся человеку.
+
+## После исправлений WR-01–WR-04
+
+Проверка выполнена 2026-12-22 на коде HEAD `f6c7ec90bebaf6d195247b3e4b610c046dce6071` (обновление этого документа в проверке не участвует). Использовался закреплённый SDK `C:\Users\User\.dotnet-sdk-11.0.100\dotnet.exe`; `dotnet --version` вывел `11.0.100`. Команды выполнялись из корня репозитория.
+
+| Команда | Результат |
+|---|---|
+| `dotnet restore FloatingWatch.slnx --locked-mode --source https://api.nuget.org/v3/index.json` | код 0; восстановлены все 4 проекта |
+| `dotnet build FloatingWatch.slnx --no-restore -warnaserror` | код 0; 0 предупреждений, 0 ошибок |
+| `dotnet test --solution FloatingWatch.slnx --no-build --no-restore --output Detailed` | код 0; `total: 157`, `failed: 0`, `succeeded: 157`, `skipped: 0`, `duration: 3m 39s 364ms` |
+
+Полный прогон включал регрессии WR-01–WR-04, и все они прошли: `LateSecondWatcherReadsTerminalStateOnlyAfterAcquiringLock`, `SnapshotFingerprintIsIncompleteWhenWatchedFileCannotBeRead`, `RepairCoordinatorRefusesIncompleteSnapshotWithoutRunningCommand`, `ExclusiveWatchedFileReadFailureDoesNotOpenEpisodeUntilContentChanges`, `DirectoryCreatedAfterStartIsWatchedRecursively`, `LongOutputWithoutNewlinesIsBoundedInBytesAndBothStreamsDrain`, `BoundedOutputTailKeepsOnlyByteLimit`, а также прежние `WatcherProcessTests`, `WatcherVerificationTests`, `WatcherRepairTests`, `WatcherEpisodeStateTests`, `WatcherChangeDetectionTests` и `WatcherConfigurationTests`. Пропусков нет.
