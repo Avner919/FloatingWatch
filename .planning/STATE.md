@@ -1,19 +1,19 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 04
-current_phase_name: Фоновая проверка изменений
-status: executing
-stopped_at: 04-04 verified
-last_updated: "2026-12-22T11:16:10.542Z"
+current_phase: 5
+current_phase_name: Восстановление размера и сравнение запусков
+status: planning
+stopped_at: Phase 04 complete, ready to plan Phase 5
+last_updated: "2026-12-22T11:20:40.125Z"
 last_activity: 2026-12-22
-last_activity_desc: Phase 04 execution started
-state_head: 5f7869fcf5a11892978ea6784116e8949d2f1e83
+last_activity_desc: Phase 04 complete, transitioned to Phase 5
+state_head: a99b8732aa11db0a86f04abc01780a42b82605f0
 progress:
   total_phases: 5
-  completed_phases: 3
+  completed_phases: 4
   total_plans: 16
   completed_plans: 16
-  percent: 60
+  percent: 80
 ---
 
 # Project State
@@ -23,21 +23,21 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-14)
 
 **Core value:** Часы всегда запускаются и показывают читаемое местное время там, где пользователь их оставил, если сохранённая позиция доступна.
-**Current focus:** Phase 04 — Фоновая проверка изменений
+**Current focus:** Phase 05 — Восстановление размера и сравнение запусков
 
 ## Current Position
 
-Phase: 04 (Фоновая проверка изменений) — READY TO EXECUTE
-Plan: 4 of 4
-Status: Ready for verification
-Last activity: 2026-12-22 — 04-04 verified
+Phase: 5 — Восстановление размера и сравнение запусков
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-12-22 — Phase 04 complete, transitioned to Phase 5
 
-Progress: [██████░░░░] 60%
+Progress: [████████░░] 80%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 12
+- Total plans completed: 16
 - Average duration: —
 - Total execution time: 0 h
 
@@ -48,6 +48,7 @@ Progress: [██████░░░░] 60%
 | 1 | 4 | - | - |
 | 2 | 4 | - | - |
 | 3 | 4 | - | - |
+| 04 | 4 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: —
@@ -65,6 +66,7 @@ Progress: [██████░░░░] 60%
 - На этапе 5 после обоих замеров добавить RUN-01. В одном сеансе пользователя Windows может работать только одна копия часов. Затраты на эту функцию исключить из сравнения.
 - Позиция хранится одной привязкой к устойчивому ID монитора: выбранные края, отступы в DIP и точка пересечения краёв; размер и индекс пресета в JSON не входят. При равных отступах выбираются Left/Top, при равном расстоянии — основной экран, затем ID и координаты.
 - Настройки из `%APPDATA%\WinWatch\settings.json` восстанавливаются и исправляются без резервной копии; запись атомарная, последняя попытка выхода ожидается до закрытия. Уведомление о сбое не перехватывает фокус.
+- Фоновая проверка (этап 4): отдельный `FloatingWatch.Watcher` объединяет правки, запускает restore/build/test, при сбое один раз вызывает внешнюю команду в отдельном worktree и коммитит только в ветку `fix/auto-...`; состояние и лимит переживают перезапуск, второй watcher на том же stateDirectory блокируется. Для этапа 4 действует одобренное пользователем исключение D-04 из ролевого процесса.
 
 ### Pending Todos
 
@@ -74,6 +76,7 @@ Progress: [██████░░░░] 60%
 
 - До измерений подтвердить учёт токенов всех ролей, оркестрации, ревью и фоновых исправлений. Фактических результатов пока нет.
 - Ручные сценарии из `docs/handoffs/03/wpf.md` (интерактивное отключение монитора, масштабы помимо 125%) не подтверждены отдельными наблюдениями; автоматические проверки и запуски на двух экранах 125% прошли.
+- Code review этапа 4 оставил открытые предупреждения WR-01–WR-04 и INFO IN-01 (блокировка до чтения состояния, ошибки чтения отпечатка, отсутствующий каталог наблюдения, байтовые лимиты вывода, узкое окно уведомления) — см. `04-REVIEW-DISPOSITION.md`; они не блокируют этап 4, но должны быть исправлены в следующей работе.
 
 ## Deferred Items
 
@@ -84,5 +87,5 @@ Progress: [██████░░░░] 60%
 ## Session Continuity
 
 Last session: 2026-12-22T11:16:10.542Z
-Stopped at: 04-04 verified
+Stopped at: Phase 04 complete, ready to plan Phase 5
 Resume file: .planning/phases/04-fonovaya-proverka-izmeneniy/04-VERIFICATION.md
