@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using FloatingWatch.Watcher;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace FloatingWatch.Tests;
@@ -441,6 +442,110 @@ public sealed class WatcherRepairTests
     }
 }
 
+internal sealed class SecondaryWatcherProcess : IDisposable
+{
+    private readonly Process _process;
+    private readonly StringBuilder _stdout = new();
+    private readonly StringBuilder _stderr = new();
+    private readonly object _gate = new();
+
+    internal SecondaryWatcherProcess(string executable, string root)
+    {
+        var startInfo = new ProcessStartInfo(executable)
+        {
+            UseShellExecute = false,
+            WorkingDirectory = root,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        startInfo.ArgumentList.Add("watch");
+        startInfo.ArgumentList.Add("--config");
+        startInfo.ArgumentList.Add("watcher.json");
+        _process = new Process { StartInfo = startInfo };
+        _process.OutputDataReceived += (_, args) =>
+        {
+            if (args.Data is not null)
+            {
+                lock (_gate)
+                {
+                    _stdout.AppendLine(args.Data);
+                }
+            }
+        };
+        _process.ErrorDataReceived += (_, args) =>
+        {
+            if (args.Data is not null)
+            {
+                lock (_gate)
+                {
+                    _stderr.AppendLine(args.Data);
+                }
+            }
+        };
+        Assert.IsTrue(_process.Start(), "The second watcher process did not start.");
+        _process.BeginOutputReadLine();
+        _process.BeginErrorReadLine();
+    }
+
+    internal bool HasExited => _process.HasExited;
+
+    internal int ExitCode => _process.ExitCode;
+
+    internal string StandardOutput
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _stdout.ToString();
+            }
+        }
+    }
+
+    internal string StandardError
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _stderr.ToString();
+            }
+        }
+    }
+
+    internal bool WaitForExit(TimeSpan timeout)
+    {
+        if (!_process.WaitForExit((int)timeout.TotalMilliseconds))
+        {
+            return false;
+        }
+
+        _process.WaitForExit();
+        return true;
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (!_process.HasExited)
+            {
+                _process.Kill(entireProcessTree: true);
+                _process.WaitForExit(5000);
+            }
+        }
+        catch (InvalidOperationException)
+        {
+        }
+        catch (Win32Exception)
+        {
+        }
+
+        _process.Dispose();
+    }
+}
+
 internal sealed class WatcherRepairScenario : IDisposable
 {
     internal static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(20);
@@ -575,9 +680,13 @@ internal sealed class WatcherRepairScenario : IDisposable
 
     internal string SamplePath => Path.Combine(Root, "src", "Sample.cs");
 
-    private string MarkerPath { get; }
+    internal string StateDirectory => Path.Combine(Root, "artifacts", "watcher");
 
-    private string JournalPath => Path.Combine(Root, "artifacts", "watcher", "journal.jsonl");
+    internal string StatePath => Path.Combine(StateDirectory, "state.json");
+
+    internal string JournalPath => Path.Combine(StateDirectory, "journal.jsonl");
+
+    private string MarkerPath { get; }
 
     private Dictionary<string, object?> Step(string kind, string scriptPath)
     {
@@ -593,6 +702,94 @@ internal sealed class WatcherRepairScenario : IDisposable
     internal void WriteSample(string content) => WriteUtf8(SamplePath, content);
 
     internal void WriteSampleBytes(byte[] bytes) => File.WriteAllBytes(SamplePath, bytes);
+
+    internal void ResetOutput()
+    {
+        lock (_outputGate)
+        {
+            _stdout.Clear();
+            _stderr.Clear();
+        }
+    }
+
+    internal void StopWatcher()
+    {
+        if (_process is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!_process.HasExited)
+            {
+                _process.Kill(entireProcessTree: true);
+                _process.WaitForExit(10000);
+            }
+        }
+        catch (InvalidOperationException)
+        {
+        }
+        catch (Win32Exception)
+        {
+        }
+        finally
+        {
+            _process.Dispose();
+            _process = null;
+        }
+    }
+
+    internal int WaitForExit(TimeSpan timeout)
+    {
+        Assert.IsNotNull(_process);
+        bool exited = _process.WaitForExit((int)timeout.TotalMilliseconds);
+        Assert.IsTrue(exited, $"The watcher did not exit within {timeout.TotalSeconds:0}s. " +
+                              $"stdout: {Snapshot(true)} stderr: {Snapshot(false)}");
+        _process.WaitForExit();
+        return _process.ExitCode;
+    }
+
+    internal void WriteStateBytes(byte[] bytes)
+    {
+        Directory.CreateDirectory(StateDirectory);
+        File.WriteAllBytes(StatePath, bytes);
+    }
+
+    internal void SeedState(string status, string fingerprint, int attemptsUsed, string episodeId,
+        string? branch = null, string? commit = null)
+    {
+        var state = new Dictionary<string, object?>
+        {
+            ["version"] = 1,
+            ["root"] = Path.GetFullPath(Root),
+            ["lastFingerprint"] = fingerprint,
+            ["episode"] = new Dictionary<string, object?>
+            {
+                ["id"] = episodeId,
+                ["fingerprint"] = fingerprint,
+                ["status"] = status,
+                ["attemptsUsed"] = attemptsUsed,
+                ["repairBranch"] = branch,
+                ["repairCommit"] = commit
+            }
+        };
+        WriteStateBytes(JsonSerializer.SerializeToUtf8Bytes(state, new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    internal string ComputeFingerprint()
+    {
+        WatcherConfiguration configuration = WatcherConfiguration.LoadAsync(
+            Path.Combine(Root, "watcher.json")).GetAwaiter().GetResult();
+        var filter = new WatchedPathFilter(configuration.Root, configuration.Watch,
+            configuration.ExcludeDirectories, configuration.StateDirectory);
+        return new SnapshotFingerprint(configuration.Root, configuration.Watch, filter).Compute();
+    }
+
+    internal SecondaryWatcherProcess StartSecondaryWatcher()
+    {
+        return new SecondaryWatcherProcess(FindBuiltWatcherExecutable(), Root);
+    }
 
     internal void StartWatcher()
     {
@@ -753,6 +950,14 @@ internal sealed class WatcherRepairScenario : IDisposable
         return reader.ReadToEnd();
     }
 
+    internal static byte[] ReadBytesShared(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var memory = new MemoryStream();
+        stream.CopyTo(memory);
+        return memory.ToArray();
+    }
+
     internal void WaitFor(Func<bool> condition, TimeSpan timeout, string message)
     {
         var watch = Stopwatch.StartNew();
@@ -870,27 +1075,7 @@ internal sealed class WatcherRepairScenario : IDisposable
         }
 
         _disposed = true;
-        if (_process is not null)
-        {
-            try
-            {
-                if (!_process.HasExited)
-                {
-                    _process.Kill(entireProcessTree: true);
-                    _process.WaitForExit(10000);
-                }
-            }
-            catch (InvalidOperationException)
-            {
-            }
-            catch (Win32Exception)
-            {
-            }
-            finally
-            {
-                _process.Dispose();
-            }
-        }
+        StopWatcher();
 
         for (int attempt = 0; attempt < 20; attempt++)
         {
