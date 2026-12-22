@@ -90,6 +90,86 @@ public sealed class WatcherProcessTests
             scenario.ReadMarker());
     }
 
+    [TestMethod]
+    public void BuildOutputAndDuplicateWritesDoNotStartAnotherVerification()
+    {
+        using var scenario = new WatcherScenario("noise");
+        scenario.WriteSample("class Sample { public int Value = 1; }");
+        scenario.StartWatcher();
+        scenario.WaitForStarted();
+
+        scenario.WriteSample("class Sample { public int Value = 2; }");
+        JsonElement closed = scenario.WaitForClosed(1);
+        Assert.AreEqual("succeeded", closed.GetProperty("outcome").GetString());
+        Assert.AreEqual(1, scenario.Events("verification.completed").Count);
+        CollectionAssert.AreEqual(new[] { "restore", "build", "test" }, scenario.ReadMarker());
+
+        scenario.WriteSampleBytes(File.ReadAllBytes(scenario.SamplePath));
+        scenario.WriteFile("src/Sample/bin/Generated.dll", "build output");
+        scenario.WriteFile("src/Sample/obj/Generated.tmp", "build output");
+        scenario.WriteFile("src/bin/Generated.dll", "build output");
+        scenario.WriteFile("src/obj/Generated.tmp", "build output");
+        scenario.WriteFile("artifacts/watcher/state.json", "{}");
+        scenario.WriteFile("artifacts/watcher/extra-state.tmp", "noise");
+
+        Thread.Sleep(1500);
+
+        scenario.AssertStillRunning();
+        CollectionAssert.AreEqual(new[] { "restore", "build", "test" }, scenario.ReadMarker());
+        Assert.AreEqual(1, scenario.Events("verification.completed").Count);
+        Assert.AreEqual(1, scenario.Events("episode.opened").Count);
+        Assert.AreEqual(1, scenario.Events("episode.closed").Count);
+    }
+
+    [TestMethod]
+    public void EditDuringVerificationRunsOneFollowUpVerification()
+    {
+        using var scenario = new WatcherScenario("follow-up", gatedTest: true);
+        scenario.WriteSample("class Sample { public int Value = 1; }");
+        scenario.StartWatcher();
+        scenario.WaitForStarted();
+
+        scenario.WriteSample("class Sample { public int Value = 2; }");
+        scenario.WaitForMarker("test", 1);
+
+        scenario.WriteSample("class Sample { public int Value = 3; }");
+        Thread.Sleep(400);
+        scenario.AllowGatedTest();
+
+        scenario.WaitForClosed(2);
+        scenario.WaitFor(() => scenario.Events("verification.completed").Count == 2, VerificationTimeout,
+            "the follow-up verification.completed did not appear in the journal.");
+
+        List<JsonElement> opened = scenario.Events("episode.opened");
+        Assert.AreEqual(2, opened.Count);
+        string firstFingerprint = opened[0].GetProperty("fingerprint").GetString()!;
+        string secondFingerprint = opened[1].GetProperty("fingerprint").GetString()!;
+        Assert.AreNotEqual(firstFingerprint, secondFingerprint);
+        Assert.AreNotEqual(opened[0].GetProperty("episodeId").GetString(),
+            opened[1].GetProperty("episodeId").GetString());
+
+        List<JsonElement> completed = scenario.Events("verification.completed");
+        Assert.AreEqual(2, completed.Count);
+        Assert.IsTrue(completed[0].GetProperty("passed").GetBoolean());
+        Assert.IsTrue(completed[1].GetProperty("passed").GetBoolean());
+        List<JsonElement> closed = scenario.Events("episode.closed");
+        Assert.AreEqual(2, closed.Count);
+        Assert.IsTrue(closed.All(item => item.GetProperty("outcome").GetString() == "succeeded"));
+        CollectionAssert.AreEqual(
+            new[] { "restore", "build", "test", "restore", "build", "test" },
+            scenario.ReadMarker());
+
+        Thread.Sleep(1000);
+
+        scenario.AssertStillRunning();
+        Assert.AreEqual(2, scenario.Events("episode.opened").Count);
+        Assert.AreEqual(2, scenario.Events("verification.completed").Count);
+        Assert.AreEqual(2, scenario.Events("episode.closed").Count);
+        CollectionAssert.AreEqual(
+            new[] { "restore", "build", "test", "restore", "build", "test" },
+            scenario.ReadMarker());
+    }
+
     private static void AssertSteps(JsonElement completed, params int[] expectedExitCodes)
     {
         JsonElement steps = completed.GetProperty("steps");
@@ -118,7 +198,7 @@ public sealed class WatcherProcessTests
         private Process? _process;
         private bool _disposed;
 
-        internal WatcherScenario(string name)
+        internal WatcherScenario(string name, bool gatedTest = false)
         {
             Root = Path.Combine(Path.GetTempPath(), "FloatingWatch-WatcherProcessTests",
                 name + "-" + Guid.NewGuid().ToString("N"));
@@ -128,11 +208,16 @@ public sealed class WatcherProcessTests
                 "class Sample { public int Value = 0; }", new UTF8Encoding(false));
             WriteStub("restore", "echo restore>>marker.txt");
             WriteStub("build", "echo build>>marker.txt");
-            WriteStub("test", "echo test>>marker.txt\r\nif exist test-fail.flag exit /b 1");
+            WriteStub("test", gatedTest
+                ? "echo test>>marker.txt\r\n:wait\r\nif exist allow-test.flag goto ready\r\n" +
+                  "ping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n:ready"
+                : "echo test>>marker.txt\r\nif exist test-fail.flag exit /b 1");
             WriteConfiguration();
         }
 
         internal string Root { get; }
+
+        internal string SamplePath => Path.Combine(Root, "src", "Sample.cs");
 
         internal string JournalPath => Path.Combine(Root, "artifacts", "watcher", "journal.jsonl");
 
@@ -142,12 +227,23 @@ public sealed class WatcherProcessTests
 
         internal void WriteSample(string content)
         {
-            File.WriteAllText(Path.Combine(Root, "src", "Sample.cs"), content, new UTF8Encoding(false));
+            File.WriteAllText(SamplePath, content, new UTF8Encoding(false));
+        }
+
+        internal void WriteSampleBytes(byte[] bytes) => File.WriteAllBytes(SamplePath, bytes);
+
+        internal void WriteFile(string relativePath, string content)
+        {
+            string fullPath = Path.Combine(Root, relativePath.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+            File.WriteAllText(fullPath, content, new UTF8Encoding(false));
         }
 
         internal void SetTestFailure() => File.WriteAllText(FailureFlagPath, "fail");
 
         internal void ClearTestFailure() => File.Delete(FailureFlagPath);
+
+        internal void AllowGatedTest() => File.WriteAllText(Path.Combine(Root, "allow-test.flag"), "go");
 
         internal void StartWatcher()
         {
@@ -197,6 +293,12 @@ public sealed class WatcherProcessTests
         {
             WaitFor(() => Events("watcher.started").Count >= 1, StartupTimeout,
                 "watcher.started did not appear in the journal.");
+        }
+
+        internal void WaitForMarker(string kind, int count)
+        {
+            WaitFor(() => ReadMarker().Count(line => line == kind) >= count, StartupTimeout,
+                $"step marker '{kind}' #{count} did not appear.");
         }
 
         internal JsonElement WaitForClosed(int count)
@@ -294,7 +396,7 @@ public sealed class WatcherProcessTests
             return reader.ReadToEnd();
         }
 
-        private void WaitFor(Func<bool> condition, TimeSpan timeout, string message)
+        internal void WaitFor(Func<bool> condition, TimeSpan timeout, string message)
         {
             var watch = Stopwatch.StartNew();
             while (watch.Elapsed < timeout)

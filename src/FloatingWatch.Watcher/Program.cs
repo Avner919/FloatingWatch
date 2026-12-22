@@ -606,7 +606,8 @@ internal sealed class WatchedPathFilter
     private readonly IReadOnlyList<string> _watchTargets;
     private readonly HashSet<string> _excludedDirectoryNames;
 
-    public WatchedPathFilter(string root, IEnumerable<string> watchTargets, IEnumerable<string> excludedDirectoryNames)
+    public WatchedPathFilter(string root, IEnumerable<string> watchTargets, IEnumerable<string> excludedDirectoryNames,
+        string? stateDirectory = null)
     {
         _root = TrimSeparators(Path.GetFullPath(root));
         _watchTargets = watchTargets.Select(TrimSeparators).ToArray();
