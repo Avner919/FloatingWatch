@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 current_phase: 05
 current_phase_name: Восстановление размера и сравнение запусков
 status: executing
-stopped_at: 05-04 accepted and sealed; team next
-last_updated: "2026-12-22T16:21:59.762Z"
+stopped_at: 05-05 accepted and sealed; comparison next
+last_updated: "2026-12-22T17:22:41.123Z"
 last_activity: 2026-12-22
 last_activity_desc: Phase 05 execution continued
-state_head: d974f71155d9369235da85b9fb68e9493f52dc21
+state_head: 8beb066bd360fb2f0b22aa027789c07aea4d586c
 progress:
   total_phases: 5
   completed_phases: 4
   total_plans: 24
-  completed_plans: 20
-  percent: 83
+  completed_plans: 21
+  percent: 88
 ---
 
 # Project State
@@ -28,11 +28,11 @@ See: .planning/PROJECT.md (updated 2026-12-14)
 ## Current Position
 
 Phase: 05 (Восстановление размера и сравнение запусков) — EXECUTING
-Plan: 5 of 8
+Plan: 6 of 8
 Status: Ready to execute
-Last activity: 2026-12-22 — 05-04 accepted; solo sealed; team next
+Last activity: 2026-12-22 — 05-05 accepted; both runs sealed
 
-Progress: [███████░░░] 83%
+Progress: [████████░░] 88%
 
 ## Performance Metrics
 
@@ -87,6 +87,6 @@ Progress: [███████░░░] 83%
 
 ## Session Continuity
 
-Last session: 2026-12-22T16:21:59.762Z
-Stopped at: 05-04 accepted and sealed; team next
-Resume file: .planning/phases/05-vosstanovlenie-razmera-i-sravnenie-zapuskov/05-05-PLAN.md
+Last session: 2026-12-22T17:22:41.123Z
+Stopped at: 05-05 accepted and sealed; comparison next
+Resume file: .planning/phases/05-vosstanovlenie-razmera-i-sravnenie-zapuskov/05-06-PLAN.md
