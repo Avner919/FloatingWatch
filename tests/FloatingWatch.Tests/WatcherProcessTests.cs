@@ -352,6 +352,34 @@ public sealed class WatcherProcessTests
         scenario.AssertStillRunning();
     }
 
+    [TestMethod]
+    public void DirectoryCreatedAfterStartIsWatchedRecursively()
+    {
+        using var scenario = new WatcherScenario("late-directory",
+            watchTargets: ["src/Sample.cs", "src/NewFeature"]);
+        scenario.WriteSample("class Sample { public int Value = 1; }");
+        scenario.StartWatcher();
+        scenario.WaitForStarted();
+        WaitWithoutNewEpisode(scenario, TimeSpan.FromMilliseconds(400), 0, 0, 0,
+            "before the missing watch directory exists");
+
+        Directory.CreateDirectory(Path.Combine(scenario.Root, "src", "NewFeature"));
+        WaitWithoutNewEpisode(scenario, TimeSpan.FromMilliseconds(700), 0, 0, 0,
+            "after the missing directory was created but before a file inside it exists");
+
+        scenario.WriteFile("src/NewFeature/Sample.cs", "class NewFeature { public int Value = 2; }");
+        JsonElement closed = scenario.WaitForClosed(1);
+        Assert.AreEqual("succeeded", closed.GetProperty("outcome").GetString());
+        List<JsonElement> opened = scenario.Events("episode.opened");
+        Assert.AreEqual(1, opened.Count, "exactly one episode must open for the late-created directory file.");
+        List<JsonElement> completed = scenario.Events("verification.completed");
+        Assert.AreEqual(1, completed.Count);
+        Assert.IsTrue(completed[0].GetProperty("passed").GetBoolean());
+        CollectionAssert.AreEqual(new[] { "restore", "build", "test" }, scenario.ReadMarker());
+        scenario.WaitForOutput(stdout: true, "VERIFICATION PASSED");
+        scenario.AssertStillRunning();
+    }
+
     private static void WaitWithoutNewEpisode(WatcherScenario scenario, TimeSpan duration, int opened, int completed,
         int markerCount, string phase)
     {
@@ -399,11 +427,13 @@ public sealed class WatcherProcessTests
         private readonly List<string> _stdout = [];
         private readonly List<string> _stderr = [];
         private readonly object _outputGate = new();
+        private readonly string[] _watchTargets;
         private Process? _process;
         private bool _disposed;
 
-        internal WatcherScenario(string name, bool gatedTest = false)
+        internal WatcherScenario(string name, bool gatedTest = false, string[]? watchTargets = null)
         {
+            _watchTargets = watchTargets ?? ["src", "tests", "FloatingWatch.slnx", "global.json"];
             Root = Path.Combine(Path.GetTempPath(), "FloatingWatch-WatcherProcessTests",
                 name + "-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Path.Combine(Root, "src"));
@@ -665,7 +695,7 @@ public sealed class WatcherProcessTests
             var configuration = new
             {
                 root = ".",
-                watch = new[] { "src", "tests", "FloatingWatch.slnx", "global.json" },
+                watch = _watchTargets,
                 excludeDirectories = NoiseDirectories,
                 debounceMilliseconds = 150,
                 stateDirectory = "artifacts/watcher",
