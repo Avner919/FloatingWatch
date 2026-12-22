@@ -377,10 +377,10 @@ public sealed class SettingsProcessTests
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern bool IsWindowVisible(nint window);
 
-    [DllImport("user32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    [DllImport("user32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, EntryPoint = "GetClassNameW")]
     private static extern int GetClassName(nint window, StringBuilder className, int capacity);
 
-    [DllImport("user32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    [DllImport("user32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, EntryPoint = "GetWindowTextW")]
     private static extern int GetWindowText(nint window, StringBuilder title, int capacity);
 
     [DllImport("user32.dll", ExactSpelling = true)]
