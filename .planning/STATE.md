@@ -1,37 +1,35 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 05
-status: completed
-stopped_at: Phase 05 complete — all phases complete
-last_updated: "2026-12-22T18:27:02.119Z"
-last_activity: 2026-12-22
-last_activity_desc: Phase 05 complete
-state_head: d36d6361c29b9396e6290c2fdea02331c311d2a3
+status: Awaiting next milestone
+stopped_at: v1.0 milestone archived; awaiting next milestone
+last_updated: "2026-12-23T06:26:22.254Z"
+last_activity: 2026-12-23
+last_activity_desc: Milestone v1.0 completed and archived
+state_head: 2b4867bb9c03c5d9e4d4dc97079966235adc8acc
 progress:
   total_phases: 5
   completed_phases: 5
   total_plans: 24
   completed_plans: 24
   percent: 100
+current_phase: 05
 ---
 
 # Project State
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-12-14)
+See: .planning/PROJECT.md (updated 2026-12-23 after v1.0 milestone)
 
 **Core value:** Часы всегда запускаются и показывают читаемое местное время там, где пользователь их оставил, если сохранённая позиция доступна.
-**Current focus:** Phase 05 — Восстановление размера и сравнение запусков
+**Current focus:** Планирование следующей вехи (не начата)
 
 ## Current Position
 
-Phase: 05
-Plan: Not started
-Status: All phases complete
-Last activity: 2026-12-22 — Phase 05 complete
-
-Progress: [██████████] 100%
+Phase: Milestone v1.0 complete
+Plan: —
+Status: Awaiting next milestone
+Last activity: 2026-12-23 — Milestone v1.0 completed and archived
 
 ## Performance Metrics
 
@@ -74,10 +72,8 @@ Progress: [██████████] 100%
 
 ### Blockers/Concerns
 
-- До измерений подтвердить учёт токенов всех ролей, оркестрации, ревью и фоновых исправлений. Фактических результатов пока нет.
-- Ручные сценарии из `docs/handoffs/03/wpf.md` (интерактивное отключение монитора, масштабы помимо 125%) не подтверждены отдельными наблюдениями; автоматические проверки и запуски на двух экранах 125% прошли.
-- Code review этапа 4: WR-01–WR-04 исправлены и проверены в 05-01/05-02; INFO IN-01 остаётся открытым и вне этапа 5.
-- **Preflight 05-03 пройден:** `docs/benchmarks/05/preflight.json` имеет `status: passed`; 7 ролей с фактическими DSH usage-записями, дедупликация, границы интервалов и headless background-repair подтверждены. Замеры 05-04–05-05 разрешены по протоколу.
+- Активных блокеров нет. v1.0 закрыта с принятым tech_debt: 13 пунктов, включая устаревшие отпечатки верификации этапов 1–4, ручные UAT-пробелы, частичный Nyquist, DPI errata и открытые advisory-замечания watcher. См. `.planning/milestones/v1.0-MILESTONE-AUDIT.md`.
+- `closeout_type: override_closeout`; пользователь явно принял технический долг и stale verification этапов 1–4 при закрытии 2026-12-23.
 
 ## Deferred Items
 
@@ -87,6 +83,10 @@ Progress: [██████████] 100%
 
 ## Session Continuity
 
-Last session: 2026-12-22T18:03:03.228Z
-Stopped at: Phase 05 complete — all phases complete
-Resume file: .planning/phases/05-vosstanovlenie-razmera-i-sravnenie-zapuskov/05-08-PLAN.md
+Last session: 2026-12-23T06:24:26.367Z
+Stopped at: v1.0 milestone archived; awaiting next milestone
+Resume file: .planning/PROJECT.md
+
+## Operator Next Steps
+
+- Start the next milestone with $gsd-new-milestone
